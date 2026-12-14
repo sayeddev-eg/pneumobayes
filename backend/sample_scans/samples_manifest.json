@@ -1,0 +1,30 @@
+[
+  {
+    "id": "case_01_normal",
+    "filename": "case_01_normal.jpeg",
+    "title": "Case 01: Normal",
+    "ground_truth": "NORMAL",
+    "calibrated_prior": 0.0992
+  },
+  {
+    "id": "case_02_uncertain",
+    "filename": "case_02_uncertain.jpeg",
+    "title": "Case 02: Borderline",
+    "ground_truth": "NORMAL",
+    "calibrated_prior": 0.4807
+  },
+  {
+    "id": "case_03_pneumonia",
+    "filename": "case_03_pneumonia.jpeg",
+    "title": "Case 03: Pneumonia",
+    "ground_truth": "PNEUMONIA",
+    "calibrated_prior": 0.8996
+  },
+  {
+    "id": "case_04_ambiguous",
+    "filename": "case_04_ambiguous.jpeg",
+    "title": "Case 04: Ambiguous",
+    "ground_truth": "NORMAL",
+    "calibrated_prior": 0.5361
+  }
+]
