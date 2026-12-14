@@ -1,0 +1,28 @@
+{
+  "model_name": "DenseNet121",
+  "architecture": "densenet121",
+  "target_layer": "features.denseblock4",
+  "input_size": [
+    224,
+    224
+  ],
+  "temperature": 1.0144,
+  "prior_bounds": [
+    0.05,
+    0.95
+  ],
+  "uncertainty_band": [
+    0.4,
+    0.6
+  ],
+  "decision_boundary": 0.5,
+  "test_metrics": {
+    "recall_sensitivity": 0.9615,
+    "precision": 0.8741,
+    "specificity": 0.7692,
+    "f1_score": 0.9158,
+    "accuracy": 0.8894,
+    "roc_auc": 0.9517,
+    "calibrated_ece": 0.0573
+  }
+}
