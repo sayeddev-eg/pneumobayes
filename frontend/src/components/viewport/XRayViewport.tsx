@@ -29,12 +29,13 @@ export const XRayViewport: React.FC<XRayViewportProps> = ({
   useEffect(() => {
     if (!scan) return;
     setZoomLevel(1);
-    if (scan.calibrated_prior < 0.25) {
+    const pE0 = scan.p_h_given_e0 ?? scan.calibrated_prior;
+    if (pE0 < 0.25) {
       setHeatmapOpacity(25);
     } else {
       setHeatmapOpacity(65);
     }
-  }, [scan?.scan_id, scan?.calibrated_prior]);
+  }, [scan?.scan_id, scan?.p_h_given_e0, scan?.calibrated_prior]);
 
   const filterString = [
     invertFilter ? "invert(1)" : "",
