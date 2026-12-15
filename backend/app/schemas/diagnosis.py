@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from app.config import CLINICAL_DISCLAIMER
 
 EvidenceState = Literal["unknown", "present", "absent"]
 DecisionZone = Literal["NORMAL", "UNCERTAIN", "PNEUMONIA"]
+DecisionMode = Literal["loss", "fixed"]
 BiasCategory = Literal[
     "WELL_CALIBRATED",
     "OVERESTIMATION",
@@ -31,6 +34,9 @@ class HealthResponse(BaseModel):
     prior_bounds: Tuple[float, float]
     uncertainty_band: Tuple[float, float]
     decision_boundary: float
+    decision_mode: DecisionMode = "loss"
+    loss_costs: Optional[Dict[str, float]] = None
+    disclaimer: str = CLINICAL_DISCLAIMER
     evidence_catalog: List[EvidenceCatalogItem]
 
 
@@ -39,6 +45,7 @@ class SampleScanItem(BaseModel):
     filename: str
     title: str
     ground_truth: Optional[str] = None
+    p_h_given_e0: Optional[float] = None
     calibrated_prior: Optional[float] = None
 
 
@@ -53,10 +60,12 @@ class AnalyzeResponse(BaseModel):
     raw_logit: float
     raw_prob: float
     temperature: float
+    p_h_given_e0: float
     calibrated_prior: float
     is_trained_weights: bool
     initial_decision: DecisionZone
     decision_label: str
+    disclaimer: str = CLINICAL_DISCLAIMER
     original_b64: str
     heatmap_b64: str
     overlay_b64: str
@@ -77,11 +86,22 @@ class BayesTraceStep(BaseModel):
 
 
 class BayesUpdateRequest(BaseModel):
-    prior: float = Field(..., gt=0.0, lt=1.0)
+    p_h_given_e0: Optional[float] = Field(default=None, gt=0.0, lt=1.0)
+    prior: Optional[float] = Field(default=None, gt=0.0, lt=1.0)
     evidence_states: Dict[str, EvidenceState] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _resolve_image_posterior(self) -> "BayesUpdateRequest":
+        if self.p_h_given_e0 is None and self.prior is None:
+            raise ValueError("Either 'p_h_given_e0' or 'prior' must be provided.")
+        resolved = self.p_h_given_e0 if self.p_h_given_e0 is not None else self.prior
+        self.p_h_given_e0 = resolved
+        self.prior = resolved
+        return self
 
 
 class BayesUpdateResponse(BaseModel):
+    p_h_given_e0: float
     prior: float
     posterior: float
     posterior_complement: float
@@ -97,12 +117,23 @@ class BayesUpdateResponse(BaseModel):
 
 
 class BiasEvaluateRequest(BaseModel):
-    prior: float = Field(..., gt=0.0, lt=1.0)
+    p_h_given_e0: Optional[float] = Field(default=None, gt=0.0, lt=1.0)
+    prior: Optional[float] = Field(default=None, gt=0.0, lt=1.0)
     evidence_states: Dict[str, EvidenceState] = Field(default_factory=dict)
     human_probability: float = Field(..., ge=0.0, le=1.0)
 
+    @model_validator(mode="after")
+    def _resolve_image_posterior(self) -> "BiasEvaluateRequest":
+        if self.p_h_given_e0 is None and self.prior is None:
+            raise ValueError("Either 'p_h_given_e0' or 'prior' must be provided.")
+        resolved = self.p_h_given_e0 if self.p_h_given_e0 is not None else self.prior
+        self.p_h_given_e0 = resolved
+        self.prior = resolved
+        return self
+
 
 class BiasEvaluateResponse(BaseModel):
+    p_h_given_e0: float
     prior: float
     human_probability: float
     bayesian_posterior: float
