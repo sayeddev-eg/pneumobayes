@@ -46,6 +46,11 @@ def bayes_joint_product(
     prior: float,
     likelihood_pairs: Sequence[Tuple[float, float]],
 ) -> float:
+    """
+    Test-only mathematical cross-check computing the joint product form of Bayes'
+    rule under conditional independence. Not used in the runtime decision path;
+    sequential_bayesian_update is the single source of truth.
+    """
     p_h = float(prior)
     if not (0.0 < p_h < 1.0):
         raise ValueError("prior must be strictly between 0.0 and 1.0")
@@ -81,34 +86,41 @@ def get_evidence_catalog_items() -> List[EvidenceCatalogItem]:
     return items
 
 
+# Conditional-independence assumption:
+# This sequential updater treats the chest radiograph as evidence E0, using the
+# calibrated CNN image posterior P(H | E0) as the starting prior for clinical
+# symptoms E1..E5, and assumes E1..E5 are conditionally independent given H and
+# given H^c (and conditionally independent of E0). In clinical practice,
+# respiratory symptoms (e.g., dyspnea and hypoxemia, or fever and productive
+# cough) are positively correlated, so naive sequential multiplication can
+# double-count shared evidence and overstate posterior confidence.
 def sequential_bayesian_update(
     prior: float,
     evidence_states: Dict[str, EvidenceState],
     catalog: Dict[str, EvidenceDefinition] = EVIDENCE_CATALOG,
 ) -> BayesUpdateResponse:
     t0 = time.perf_counter()
-    p_initial = float(prior)
-    if not (0.0 < p_initial < 1.0):
-        raise ValueError("Prior probability P(H) must be strictly inside (0.0, 1.0)")
+    p_e0 = float(prior)
+    if not (0.0 < p_e0 < 1.0):
+        raise ValueError("Image posterior P(H | E0) must be strictly inside (0.0, 1.0)")
 
     step_trace: List[BayesTraceStep] = [
         BayesTraceStep(
             step_index=0,
-            evidence_id="PRIOR",
-            label_en="Initial Visual Prior P(H) [CNN]",
-            label_ar="الاحتمال الأولي من الأشعة P(H)",
+            evidence_id="E0",
+            label_en="Image Posterior P(H | E0) [CNN]",
+            label_ar="احتمال الأشعة P(H | E0)",
             state="prior",
-            prior_before=round(p_initial, 6),
+            prior_before=round(p_e0, 6),
             p_e_given_h=1.0,
             p_e_given_hc=1.0,
             likelihood_ratio=1.0,
-            posterior_after=round(p_initial, 6),
+            posterior_after=round(p_e0, 6),
         )
     ]
 
-    current_p = p_initial
+    current_p = p_e0
     likelihood_ratios: Dict[str, float] = {}
-    likelihood_pairs: List[Tuple[float, float]] = []
     step_idx = 0
 
     for ev_id, ev_def in catalog.items():
@@ -130,7 +142,6 @@ def sequential_bayesian_update(
         step_idx += 1
 
         likelihood_ratios[ev_id] = round(lr, 4)
-        likelihood_pairs.append((lh, lhc))
 
         step_trace.append(
             BayesTraceStep(
@@ -148,23 +159,21 @@ def sequential_bayesian_update(
         )
         current_p = next_p
 
-    if likelihood_pairs:
-        joint_p = bayes_joint_product(p_initial, likelihood_pairs)
-        current_p = float(joint_p)
-
+    # Sequential trace is the single source of truth for the final posterior.
     decision = evaluate_decision_boundary(current_p)
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     return BayesUpdateResponse(
-        prior=round(p_initial, 6),
+        p_h_given_e0=round(p_e0, 6),
+        prior=round(p_e0, 6),
         posterior=round(current_p, 6),
         posterior_complement=round(1.0 - current_p, 6),
-        delta_from_prior=round(current_p - p_initial, 6),
+        delta_from_prior=round(current_p - p_e0, 6),
         decision_zone=decision.zone,
         decision_label=decision.label,
         g1_discriminant=decision.g1_pneumonia,
         g2_discriminant=decision.g2_normal,
-        active_evidence_count=len(likelihood_pairs),
+        active_evidence_count=step_idx,
         step_trace=step_trace,
         likelihood_ratios=likelihood_ratios,
         latency_ms=round(latency_ms, 3),
@@ -185,52 +194,60 @@ def evaluate_cognitive_bias(
     bias_delta = human_p - bayes_p
     abs_delta = abs(bias_delta)
 
-    combined_lr = float(np.prod(list(bayes_res.likelihood_ratios.values()))) if bayes_res.likelihood_ratios else 1.0
+    combined_lr = (
+        float(np.prod(list(bayes_res.likelihood_ratios.values())))
+        if bayes_res.likelihood_ratios
+        else 1.0
+    )
 
     if abs_delta <= WELL_CALIBRATED_BIAS_THRESHOLD + 1e-9:
         category: BiasCategory = "WELL_CALIBRATED"
         title = "Well-Calibrated Probabilistic Judgment"
         explanation = (
-            f"Human estimate ({human_p * 100:.1f}%) aligns closely with the exact Bayesian posterior "
-            f"({bayes_p * 100:.1f}%, Δ = {bias_delta * 100:+.1f}%). Both the base-rate prior "
-            f"P(H) = {prior * 100:.1f}% and combined diagnostic likelihood ratio (Λ = {combined_lr:.2f}) "
-            f"were integrated without systematic distortion."
+            f"Human estimate ({human_p * 100:.1f}%) aligns closely with the normative posterior "
+            f"given the stated likelihoods ({bayes_p * 100:.1f}%, Δ = {bias_delta * 100:+.1f}%). "
+            f"Both the image posterior P(H | E0) = {prior * 100:.1f}% and combined likelihood ratio "
+            f"(Λ = {combined_lr:.2f}) were integrated without systematic distortion."
         )
     elif bias_delta > 0:
         category = "OVERESTIMATION"
         if prior < 0.35 and combined_lr > 1.0:
             title = "Overestimation — Base-Rate Neglect (Representativeness Heuristic)"
             explanation = (
-                f"Human estimate ({human_p * 100:.1f}%) exceeds the normative Bayesian posterior "
-                f"({bayes_p * 100:.1f}%) by {bias_delta * 100:+.1f}%. Despite positive clinical symptoms "
-                f"(Λ = {combined_lr:.2f}), the low radiographic base rate P(H) = {prior * 100:.1f}% anchors "
-                f"the true posterior lower than intuitive symptom matching suggests."
+                f"Human estimate ({human_p * 100:.1f}%) exceeds the normative posterior given the "
+                f"stated likelihoods ({bayes_p * 100:.1f}%) by {bias_delta * 100:+.1f}%. Despite "
+                f"positive clinical symptoms (Λ = {combined_lr:.2f}), the low image posterior "
+                f"P(H | E0) = {prior * 100:.1f}% anchors the normative posterior lower than "
+                f"intuitive symptom matching suggests."
             )
         else:
             title = "Overestimation — Symptom Salience Bias"
             explanation = (
-                f"Human estimate ({human_p * 100:.1f}%) overweights positive evidence relative to exact "
-                f"Bayesian updating ({bayes_p * 100:.1f}%, Δ = {bias_delta * 100:+.1f}%), exhibiting "
-                f"diagnostic alarmism beyond the multiplicative likelihood ratio (Λ = {combined_lr:.2f})."
+                f"Human estimate ({human_p * 100:.1f}%) overweights positive evidence relative to the "
+                f"normative posterior given the stated likelihoods ({bayes_p * 100:.1f}%, "
+                f"Δ = {bias_delta * 100:+.1f}%), exceeding the multiplicative likelihood ratio "
+                f"(Λ = {combined_lr:.2f})."
             )
     else:
         category = "UNDERESTIMATION_BASE_RATE_NEGLECT"
         if prior > 0.65:
-            title = "Underestimation — Base-Rate Neglect of Radiographic Prior"
+            title = "Underestimation — Discounting Radiographic Evidence P(H | E0)"
             explanation = (
-                f"Human estimate ({human_p * 100:.1f}%) underestimates the exact Bayesian posterior "
-                f"({bayes_p * 100:.1f}%) by {bias_delta * 100:.1f}%, discounting the strong radiographic "
-                f"prior P(H) = {prior * 100:.1f}%."
+                f"Human estimate ({human_p * 100:.1f}%) underestimates the normative posterior given "
+                f"the stated likelihoods ({bayes_p * 100:.1f}%) by {bias_delta * 100:.1f}%, "
+                f"discounting the strong image posterior P(H | E0) = {prior * 100:.1f}%."
             )
         else:
             title = "Underestimation — Diagnostic Conservatism Bias"
             explanation = (
-                f"Human estimate ({human_p * 100:.1f}%) is {abs_delta * 100:.1f}% below the Bayesian "
-                f"posterior ({bayes_p * 100:.1f}%). Human intuition commonly updates linearly rather than "
-                f"multiplicatively when compounding multiple independent clinical findings (Λ = {combined_lr:.2f})."
+                f"Human estimate ({human_p * 100:.1f}%) is {abs_delta * 100:.1f}% below the normative "
+                f"posterior given the stated likelihoods ({bayes_p * 100:.1f}%). Human intuition "
+                f"commonly updates linearly rather than multiplicatively when compounding multiple "
+                f"clinical findings (Λ = {combined_lr:.2f})."
             )
 
     return BiasEvaluateResponse(
+        p_h_given_e0=bayes_res.p_h_given_e0,
         prior=bayes_res.prior,
         human_probability=round(human_p, 6),
         bayesian_posterior=bayes_p,
