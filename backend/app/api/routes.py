@@ -5,23 +5,25 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
+from app import config
 from app.config import (
+    ALLOWED_CONTENT_TYPES,
     ALLOWED_EXTENSIONS,
-    DECISION_BOUNDARY,
+    CLINICAL_DISCLAIMER,
     MAX_UPLOAD_SIZE_BYTES,
     SAMPLE_SCANS_DIR,
     SAMPLES_MANIFEST_PATH,
-    UNCERTAINTY_HIGH,
-    UNCERTAINTY_LOW,
+    UPLOAD_READ_CHUNK_BYTES,
 )
 from app.core.bayesian_engine import (
     evaluate_cognitive_bias,
     get_evidence_catalog_items,
     sequential_bayesian_update,
 )
-from app.core.decision_logic import evaluate_decision_boundary
+from app.core.decision_logic import evaluate_decision_boundary, get_decision_thresholds
 from app.core.gradcam import run_gradcam_inference
 from app.core.model_loader import ModelManager
 from app.schemas.diagnosis import (
@@ -55,13 +57,15 @@ def _discover_sample_scans(
                         continue
                     seen_filenames.add(fname)
                     sample_id = str(entry.get("id") or Path(fname).stem)
+                    p_e0 = entry.get("p_h_given_e0", entry.get("calibrated_prior"))
                     items.append(
                         SampleScanItem(
                             id=sample_id,
                             filename=fname,
                             title=str(entry.get("title") or sample_id.replace("_", " ").title()),
                             ground_truth=entry.get("ground_truth"),
-                            calibrated_prior=entry.get("calibrated_prior"),
+                            p_h_given_e0=p_e0,
+                            calibrated_prior=p_e0,
                         )
                     )
         except (OSError, ValueError, json.JSONDecodeError):
@@ -86,14 +90,50 @@ def _discover_sample_scans(
     return items
 
 
+async def _read_upload_bounded(
+    file: UploadFile,
+    max_bytes: int = MAX_UPLOAD_SIZE_BYTES,
+    chunk_size: int = UPLOAD_READ_CHUNK_BYTES,
+) -> bytes:
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Uploaded file exceeds {max_bytes // (1024 * 1024)} MB size limit.",
+        )
+
+    buffer = bytearray()
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        if len(buffer) > max_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Uploaded file exceeds {max_bytes // (1024 * 1024)} MB size limit.",
+            )
+    return bytes(buffer)
+
+
 def _analyze_bytes(image_bytes: bytes, filename: str) -> AnalyzeResponse:
     bundle = ModelManager.instance().get_bundle()
+    if not bundle.is_trained_weights:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                bundle.load_error
+                or "Diagnostic inference unavailable: trained pneumonia weights are missing or failed to load."
+            ),
+        )
+
     try:
         cam_result = run_gradcam_inference(image_bytes=image_bytes, bundle=bundle)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    decision = evaluate_decision_boundary(cam_result.calibrated_prior)
+    decision = evaluate_decision_boundary(cam_result.p_h_given_e0)
     return AnalyzeResponse(
         scan_id=f"SCAN-{uuid.uuid4().hex[:8].upper()}",
         filename=filename,
@@ -101,10 +141,12 @@ def _analyze_bytes(image_bytes: bytes, filename: str) -> AnalyzeResponse:
         raw_logit=cam_result.raw_logit,
         raw_prob=cam_result.raw_prob,
         temperature=cam_result.temperature,
-        calibrated_prior=cam_result.calibrated_prior,
+        p_h_given_e0=cam_result.p_h_given_e0,
+        calibrated_prior=cam_result.p_h_given_e0,
         is_trained_weights=cam_result.is_trained_weights,
         initial_decision=decision.zone,
         decision_label=decision.label,
+        disclaimer=CLINICAL_DISCLAIMER,
         original_b64=cam_result.original_b64,
         heatmap_b64=cam_result.heatmap_b64,
         overlay_b64=cam_result.overlay_b64,
@@ -115,15 +157,27 @@ def _analyze_bytes(image_bytes: bytes, filename: str) -> AnalyzeResponse:
 @router.get("/health", response_model=HealthResponse)
 def get_health() -> HealthResponse:
     bundle = ModelManager.instance().get_bundle()
+    threshold, low, high = get_decision_thresholds()
+    loss_costs = (
+        {
+            "false_alarm": float(config.LOSS_COST_FALSE_ALARM),
+            "miss": float(config.LOSS_COST_MISS),
+        }
+        if config.DECISION_MODE == "loss"
+        else None
+    )
     return HealthResponse(
-        status="ready",
+        status="ready" if bundle.is_trained_weights else "unavailable",
         model_name=bundle.model_name,
         target_layer=bundle.target_layer,
         is_trained_weights=bundle.is_trained_weights,
         temperature=bundle.temperature,
         prior_bounds=bundle.prior_bounds,
-        uncertainty_band=(UNCERTAINTY_LOW, UNCERTAINTY_HIGH),
-        decision_boundary=DECISION_BOUNDARY,
+        uncertainty_band=(round(low, 6), round(high, 6)),
+        decision_boundary=round(threshold, 6),
+        decision_mode=config.DECISION_MODE,
+        loss_costs=loss_costs,
+        disclaimer=CLINICAL_DISCLAIMER,
         evidence_catalog=get_evidence_catalog_items(),
     )
 
@@ -150,16 +204,24 @@ def analyze_sample_scan(sample_id: str) -> AnalyzeResponse:
 
 @router.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_scan(
+    request: Request,
     file: Optional[UploadFile] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
-    sample_query_id: Optional[str] = Query(default=None, alias="sample_id"),
 ) -> AnalyzeResponse:
-    chosen_sample = sample_id or sample_query_id
-    if chosen_sample and file is None:
-        return analyze_sample_scan(chosen_sample)
+    if sample_id and file is None:
+        return await run_in_threadpool(analyze_sample_scan, sample_id)
 
     if file is None:
         raise HTTPException(status_code=400, detail="No X-ray image file provided.")
+
+    content_length_hdr = request.headers.get("content-length")
+    if content_length_hdr is not None:
+        try:
+            # Allow modest multipart boundary overhead on top of MAX_UPLOAD_SIZE_BYTES.
+            if int(content_length_hdr) > MAX_UPLOAD_SIZE_BYTES + 1024 * 1024:
+                raise HTTPException(status_code=400, detail="Uploaded file exceeds 15 MB size limit.")
+        except ValueError:
+            pass
 
     filename = file.filename or "uploaded_scan.png"
     suffix = Path(filename).suffix.lower()
@@ -169,20 +231,29 @@ async def analyze_scan(
             detail=f"Unsupported file extension '{suffix}'. Allowed formats: JPEG, PNG.",
         )
 
-    image_bytes = await file.read()
+    raw_content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if not raw_content_type or raw_content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported content type '{file.content_type}'. "
+                "Allowed content types: image/jpeg, image/png."
+            ),
+        )
+
+    image_bytes = await _read_upload_bounded(file, max_bytes=MAX_UPLOAD_SIZE_BYTES)
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if len(image_bytes) > MAX_UPLOAD_SIZE_BYTES:
-        raise HTTPException(status_code=400, detail="Uploaded file exceeds 15 MB size limit.")
 
-    return _analyze_bytes(image_bytes=image_bytes, filename=filename)
+    return await run_in_threadpool(_analyze_bytes, image_bytes, filename)
 
 
 @router.post("/bayes/update", response_model=BayesUpdateResponse)
 def update_bayesian_posterior(payload: BayesUpdateRequest) -> BayesUpdateResponse:
+    assert payload.p_h_given_e0 is not None
     try:
         return sequential_bayesian_update(
-            prior=payload.prior,
+            prior=payload.p_h_given_e0,
             evidence_states=payload.evidence_states,
         )
     except ValueError as exc:
@@ -191,9 +262,10 @@ def update_bayesian_posterior(payload: BayesUpdateRequest) -> BayesUpdateRespons
 
 @router.post("/bias/evaluate", response_model=BiasEvaluateResponse)
 def evaluate_bias(payload: BiasEvaluateRequest) -> BiasEvaluateResponse:
+    assert payload.p_h_given_e0 is not None
     try:
         return evaluate_cognitive_bias(
-            prior=payload.prior,
+            prior=payload.p_h_given_e0,
             evidence_states=payload.evidence_states,
             human_probability=payload.human_probability,
         )

@@ -1,5 +1,6 @@
 export type EvidenceState = "unknown" | "present" | "absent";
 export type DecisionZone = "NORMAL" | "UNCERTAIN" | "PNEUMONIA";
+export type DecisionMode = "loss" | "fixed";
 export type BiasCategory =
   | "WELL_CALIBRATED"
   | "OVERESTIMATION"
@@ -26,6 +27,12 @@ export interface HealthResponse {
   prior_bounds: [number, number];
   uncertainty_band: [number, number];
   decision_boundary: number;
+  decision_mode?: DecisionMode;
+  loss_costs?: {
+    false_alarm: number;
+    miss: number;
+  } | null;
+  disclaimer?: string;
   evidence_catalog: EvidenceCatalogItem[];
 }
 
@@ -34,6 +41,7 @@ export interface SampleScanItem {
   filename: string;
   title: string;
   ground_truth?: string | null;
+  p_h_given_e0?: number | null;
   calibrated_prior?: number | null;
 }
 
@@ -48,10 +56,12 @@ export interface AnalyzeResponse {
   raw_logit: number;
   raw_prob: number;
   temperature: number;
+  p_h_given_e0: number;
   calibrated_prior: number;
   is_trained_weights: boolean;
   initial_decision: DecisionZone;
   decision_label: string;
+  disclaimer?: string;
   original_b64: string;
   heatmap_b64: string;
   overlay_b64: string;
@@ -72,6 +82,7 @@ export interface BayesTraceStep {
 }
 
 export interface BayesUpdateResponse {
+  p_h_given_e0?: number;
   prior: number;
   posterior: number;
   posterior_complement: number;
@@ -87,6 +98,7 @@ export interface BayesUpdateResponse {
 }
 
 export interface BiasEvaluateResponse {
+  p_h_given_e0?: number;
   prior: number;
   human_probability: number;
   bayesian_posterior: number;

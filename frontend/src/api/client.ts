@@ -57,14 +57,15 @@ export async function analyzeSampleById(sampleId: string): Promise<AnalyzeRespon
 }
 
 export async function updateBayesianPosterior(
-  prior: number,
+  pHGivenE0: number,
   evidenceStates: Record<string, EvidenceState>
 ): Promise<BayesUpdateResponse> {
   const res = await fetch(`${API_BASE}/api/v1/bayes/update`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      prior,
+      p_h_given_e0: pHGivenE0,
+      prior: pHGivenE0,
       evidence_states: evidenceStates,
     }),
   });
@@ -72,7 +73,7 @@ export async function updateBayesianPosterior(
 }
 
 export async function evaluateCognitiveBias(
-  prior: number,
+  pHGivenE0: number,
   evidenceStates: Record<string, EvidenceState>,
   humanProbability: number
 ): Promise<BiasEvaluateResponse> {
@@ -80,7 +81,8 @@ export async function evaluateCognitiveBias(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      prior,
+      p_h_given_e0: pHGivenE0,
+      prior: pHGivenE0,
       evidence_states: evidenceStates,
       human_probability: humanProbability,
     }),

@@ -14,6 +14,9 @@ const SHORT_NAMES: Record<string, string> = {
   E5: "Chest Pain",
 };
 
+const isImagePosteriorStep = (step: BayesTraceStep): boolean =>
+  step.evidence_id === "E0" || step.evidence_id === "PRIOR" || step.state === "prior";
+
 export const BayesTraceTable: React.FC<BayesTraceTableProps> = ({ steps }) => {
   const [showTable, setShowTable] = useState<boolean>(false);
 
@@ -52,18 +55,18 @@ export const BayesTraceTable: React.FC<BayesTraceTableProps> = ({ steps }) => {
           {/* Horizontal Connected Step Flow Chain */}
           <div className="flex items-center flex-wrap gap-1.5">
             {steps.map((step, idx) => {
-              const shortLabel =
-                step.evidence_id === "PRIOR"
-                  ? "CNN Prior"
-                  : `${step.state === "present" ? "+" : "−"} ${
-                      SHORT_NAMES[step.evidence_id] ?? step.evidence_id
-                    }`;
+              const isE0 = isImagePosteriorStep(step);
+              const shortLabel = isE0
+                ? "CNN P(H|E0)"
+                : `${step.state === "present" ? "+" : "−"} ${
+                    SHORT_NAMES[step.evidence_id] ?? step.evidence_id
+                  }`;
 
               return (
                 <React.Fragment key={`${step.step_index}-${step.evidence_id}`}>
                   <div
                     className={`px-2.5 py-1.5 rounded border font-mono text-[11px] tabular-nums ${
-                      step.state === "prior"
+                      isE0
                         ? "bg-[#111722] border-[#263244] text-[#E6EDF3]"
                         : step.state === "present"
                         ? "bg-[#131C2E] border-[#2563EB]/70 text-[#F0F6FC]"
@@ -73,7 +76,7 @@ export const BayesTraceTable: React.FC<BayesTraceTableProps> = ({ steps }) => {
                     <div className="font-semibold">
                       {shortLabel}: {(step.posterior_after * 100).toFixed(1)}%
                     </div>
-                    {step.state !== "prior" && (
+                    {!isE0 && (
                       <div className="text-[9px] text-[#8B949E]">
                         LR: {step.likelihood_ratio.toFixed(2)}
                       </div>
@@ -109,14 +112,18 @@ export const BayesTraceTable: React.FC<BayesTraceTableProps> = ({ steps }) => {
             <div className="text-[11px] text-[#8B949E] leading-relaxed pt-1">
               <strong className="text-[#C9D1D9]">Summary:</strong>{" "}
               {steps.length === 1
-                ? `Baseline radiographic prior is ${(
+                ? `Image posterior P(H|E0) is ${(
                     finalStep.posterior_after * 100
-                  ).toFixed(1)}%. Toggle clinical findings above to compute sequential Bayesian updates.`
-                : `Combined clinical findings shifted probability by ${
+                  ).toFixed(
+                    1
+                  )}%. Toggle clinical findings above to compute the normative posterior given the stated likelihoods.`
+                : `Symptom evidence shifted P(H|E0) by ${
                     totalShift >= 0 ? "+" : ""
-                  }${totalShift.toFixed(1)}% to a final posterior of ${(
+                  }${totalShift.toFixed(
+                    1
+                  )}% to a normative posterior of ${(
                     finalStep.posterior_after * 100
-                  ).toFixed(1)}%.`}
+                  ).toFixed(1)}% given the stated likelihoods.`}
             </div>
           )}
         </div>
@@ -135,30 +142,35 @@ export const BayesTraceTable: React.FC<BayesTraceTableProps> = ({ steps }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2736]">
-              {steps.map((step) => (
-                <tr key={step.step_index} className="text-[#E6EDF3]">
-                  <td className="py-1 px-2 text-[#8B949E]">{step.step_index}</td>
-                  <td className="py-1 px-2">
-                    <span className="text-[#38BDF8] mr-1">{step.evidence_id}</span>
-                    <span className="font-sans text-[#C9D1D9]">
-                      {step.evidence_id === "PRIOR" ? "CNN Prior" : step.label_en}
-                    </span>
-                  </td>
-                  <td className="py-1 px-2 uppercase text-[#8B949E]">{step.state}</td>
-                  <td className="py-1 px-2 text-right text-[#8B949E]">
-                    {step.state === "prior" ? "—" : step.p_e_given_h.toFixed(2)}
-                  </td>
-                  <td className="py-1 px-2 text-right text-[#8B949E]">
-                    {step.state === "prior" ? "—" : step.p_e_given_hc.toFixed(2)}
-                  </td>
-                  <td className="py-1 px-2 text-right">
-                    {step.likelihood_ratio.toFixed(2)}×
-                  </td>
-                  <td className="py-1 px-2 text-right text-[#38BDF8] font-semibold">
-                    {(step.posterior_after * 100).toFixed(1)}%
-                  </td>
-                </tr>
-              ))}
+              {steps.map((step) => {
+                const isE0 = isImagePosteriorStep(step);
+                return (
+                  <tr key={step.step_index} className="text-[#E6EDF3]">
+                    <td className="py-1 px-2 text-[#8B949E]">{step.step_index}</td>
+                    <td className="py-1 px-2">
+                      <span className="text-[#38BDF8] mr-1">{step.evidence_id}</span>
+                      <span className="font-sans text-[#C9D1D9]">
+                        {isE0 ? "CNN P(H|E0)" : step.label_en}
+                      </span>
+                    </td>
+                    <td className="py-1 px-2 uppercase text-[#8B949E]">
+                      {isE0 ? "E0" : step.state}
+                    </td>
+                    <td className="py-1 px-2 text-right text-[#8B949E]">
+                      {isE0 ? "—" : step.p_e_given_h.toFixed(2)}
+                    </td>
+                    <td className="py-1 px-2 text-right text-[#8B949E]">
+                      {isE0 ? "—" : step.p_e_given_hc.toFixed(2)}
+                    </td>
+                    <td className="py-1 px-2 text-right">
+                      {step.likelihood_ratio.toFixed(2)}×
+                    </td>
+                    <td className="py-1 px-2 text-right text-[#38BDF8] font-semibold">
+                      {(step.posterior_after * 100).toFixed(1)}%
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

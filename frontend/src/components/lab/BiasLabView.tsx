@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   MinusCircle,
   RefreshCw,
+  Upload,
+  X,
 } from "lucide-react";
 import { analyzeSampleById, evaluateCognitiveBias } from "../../api/client";
 import type {
@@ -25,21 +27,29 @@ interface ClinicalScenario {
   caseLabel: string;
   complaint: string;
   objectiveFindings: string;
-  defaultPrior: number;
+  defaultImagePosterior: number;
   preferredSampleIndex: number;
-  defaultHumanPct: number;
+  presetHumanPct: number;
   evidenceStates: Record<string, EvidenceState>;
 }
 
+interface CsvResponseRow {
+  participantId: string;
+  scenarioId?: string;
+  estimatePct: number;
+}
+
+// These default human estimates (75%, 68%, 72%) are illustrative presets only,
+// not empirically collected clinician data.
 const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   {
     id: "scenario_conservatism",
     caseLabel: "Case #01 — Borderline Scan + Fever & Productive Cough",
     complaint: "Acute fever, productive cough, and mild respiratory discomfort for 3 days.",
     objectiveFindings: "Temp: 38.9°C | SpO2: 95% on room air | Productive sputum",
-    defaultPrior: 0.48,
+    defaultImagePosterior: 0.48,
     preferredSampleIndex: 1,
-    defaultHumanPct: 75,
+    presetHumanPct: 75,
     evidenceStates: {
       E1: "present",
       E2: "present",
@@ -50,12 +60,12 @@ const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   },
   {
     id: "scenario_base_rate",
-    caseLabel: "Case #02 — Low Baseline Prior + Isolated Fever",
+    caseLabel: "Case #02 — Low Image Posterior + Isolated Fever",
     complaint: "Recent onset of fever and cough with minimal radiographic opacity.",
     objectiveFindings: "Temp: 38.6°C | SpO2: 97% (Normal) | Clear auscultation",
-    defaultPrior: 0.12,
+    defaultImagePosterior: 0.12,
     preferredSampleIndex: 0,
-    defaultHumanPct: 68,
+    presetHumanPct: 68,
     evidenceStates: {
       E1: "present",
       E2: "present",
@@ -69,9 +79,9 @@ const CLINICAL_SCENARIOS: ClinicalScenario[] = [
     caseLabel: "Case #03 — Ambiguous Scan + Dyspnea & Hypoxemia",
     complaint: "Progressive shortness of breath and pleuritic chest pain.",
     objectiveFindings: "Temp: 37.4°C | SpO2: 91% (<94%) | Tachypnea 26/min",
-    defaultPrior: 0.54,
+    defaultImagePosterior: 0.54,
     preferredSampleIndex: 3,
-    defaultHumanPct: 72,
+    presetHumanPct: 72,
     evidenceStates: {
       E1: "unknown",
       E2: "unknown",
@@ -82,22 +92,126 @@ const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   },
 ];
 
+function parseNumericEstimatePct(raw: string): number | null {
+  const cleaned = raw.trim().replace(/%$/, "");
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0) return null;
+  // Treat values in [0, 1] as probabilities unless explicitly suffixed with '%'
+  if (!raw.trim().endsWith("%") && num <= 1.0) {
+    return Math.max(0, Math.min(100, num * 100));
+  }
+  if (num <= 100.0) {
+    return num;
+  }
+  return null;
+}
+
+function parseResponsesCsv(csvText: string): CsvResponseRow[] {
+  const lines = csvText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return [];
+
+  const firstCols = lines[0].split(",").map((c) => c.trim().toLowerCase());
+  const estimateHeaders = [
+    "estimate_pct",
+    "human_probability",
+    "human_estimate",
+    "estimate",
+    "probability",
+    "response",
+  ];
+  const scenarioHeaders = ["scenario_id", "scenario", "case_id", "case"];
+  const participantHeaders = ["participant_id", "participant", "clinician_id", "id"];
+
+  let estimateCol = firstCols.findIndex((h) => estimateHeaders.includes(h));
+  const scenarioCol = firstCols.findIndex((h) => scenarioHeaders.includes(h));
+  const participantCol = firstCols.findIndex((h) => participantHeaders.includes(h));
+
+  const hasHeader =
+    estimateCol !== -1 ||
+    scenarioCol !== -1 ||
+    participantCol !== -1 ||
+    firstCols.some((c) => Number.isNaN(Number(c.replace(/%$/, ""))));
+
+  if (estimateCol === -1) {
+    estimateCol = 0;
+  }
+
+  const startIdx = hasHeader ? 1 : 0;
+  const rows: CsvResponseRow[] = [];
+
+  for (let i = startIdx; i < lines.length; i++) {
+    const cols = lines[i].split(",").map((c) => c.trim());
+    if (cols.length <= estimateCol) continue;
+    const pct = parseNumericEstimatePct(cols[estimateCol]);
+    if (pct === null) continue;
+    rows.push({
+      participantId:
+        participantCol !== -1 && cols[participantCol]
+          ? cols[participantCol]
+          : `R${rows.length + 1}`,
+      scenarioId:
+        scenarioCol !== -1 && cols[scenarioCol] ? cols[scenarioCol] : undefined,
+      estimatePct: pct,
+    });
+  }
+
+  return rows;
+}
+
 export const BiasLabView: React.FC<BiasLabViewProps> = ({
   catalog,
   samples,
   currentWorkspaceScan,
 }) => {
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const [scenarioIdx, setScenarioIdx] = useState<number>(0);
   const [labScan, setLabScan] = useState<AnalyzeResponse | null>(currentWorkspaceScan);
   const [loadingScan, setLoadingScan] = useState<boolean>(false);
   const [humanEstimatePct, setHumanEstimatePct] = useState<number>(
-    CLINICAL_SCENARIOS[0].defaultHumanPct
+    CLINICAL_SCENARIOS[0].presetHumanPct
   );
   const [evaluation, setEvaluation] = useState<BiasEvaluateResponse | null>(null);
   const [evaluating, setEvaluating] = useState<boolean>(false);
+  const [csvFilename, setCsvFilename] = useState<string | null>(null);
+  const [csvRows, setCsvRows] = useState<CsvResponseRow[]>([]);
+  const [csvError, setCsvError] = useState<string | null>(null);
 
   const activeScenario = CLINICAL_SCENARIOS[scenarioIdx] ?? CLINICAL_SCENARIOS[0];
-  const effectivePrior = labScan?.calibrated_prior ?? activeScenario.defaultPrior;
+  const effectiveImageP =
+    labScan?.p_h_given_e0 ??
+    labScan?.calibrated_prior ??
+    activeScenario.defaultImagePosterior;
+
+  const activeCsvRows = useMemo(() => {
+    if (csvRows.length === 0) return [];
+    const matched = csvRows.filter((r) => {
+      if (!r.scenarioId) return false;
+      const norm = r.scenarioId.toLowerCase();
+      return (
+        norm === activeScenario.id.toLowerCase() ||
+        norm === String(scenarioIdx + 1) ||
+        norm === `case_0${scenarioIdx + 1}` ||
+        norm === `case_${scenarioIdx + 1}`
+      );
+    });
+    return matched.length > 0 ? matched : csvRows;
+  }, [csvRows, activeScenario.id, scenarioIdx]);
+
+  const csvStats = useMemo(() => {
+    if (activeCsvRows.length === 0) return null;
+    const vals = activeCsvRows.map((r) => r.estimatePct).sort((a, b) => a - b);
+    const n = vals.length;
+    const mean = vals.reduce((acc, v) => acc + v, 0) / n;
+    const mid = Math.floor(n / 2);
+    const median = n % 2 === 0 ? (vals[mid - 1] + vals[mid]) / 2 : vals[mid];
+    const variance = vals.reduce((acc, v) => acc + (v - mean) ** 2, 0) / n;
+    const sd = Math.sqrt(variance);
+    return { n, mean, median, sd, vals };
+  }, [activeCsvRows]);
 
   const jointLr = useMemo(() => {
     let prod = 1.0;
@@ -109,11 +223,11 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
     return prod;
   }, [catalog, activeScenario]);
 
-  const runEvaluation = async (priorVal: number, humanPctVal: number) => {
+  const runEvaluation = async (pE0Val: number, humanPctVal: number) => {
     setEvaluating(true);
     try {
       const res = await evaluateCognitiveBias(
-        priorVal,
+        pE0Val,
         activeScenario.evidenceStates,
         humanPctVal / 100
       );
@@ -126,7 +240,11 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
   };
 
   useEffect(() => {
-    setHumanEstimatePct(activeScenario.defaultHumanPct);
+    const initialEstimate = csvStats
+      ? Math.round(csvStats.mean * 10) / 10
+      : activeScenario.presetHumanPct;
+    setHumanEstimatePct(initialEstimate);
+
     if (samples.length > 0) {
       const targetSample =
         samples[Math.min(activeScenario.preferredSampleIndex, samples.length - 1)];
@@ -135,13 +253,15 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
         analyzeSampleById(targetSample.id)
           .then((res) => {
             setLabScan(res);
-            runEvaluation(res.calibrated_prior, activeScenario.defaultHumanPct);
+            runEvaluation(res.p_h_given_e0 ?? res.calibrated_prior, initialEstimate);
           })
           .catch(() => {
             setLabScan(currentWorkspaceScan);
             const fallbackP =
-              currentWorkspaceScan?.calibrated_prior ?? activeScenario.defaultPrior;
-            runEvaluation(fallbackP, activeScenario.defaultHumanPct);
+              currentWorkspaceScan?.p_h_given_e0 ??
+              currentWorkspaceScan?.calibrated_prior ??
+              activeScenario.defaultImagePosterior;
+            runEvaluation(fallbackP, initialEstimate);
           })
           .finally(() => {
             setLoadingScan(false);
@@ -150,9 +270,43 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
       }
     }
     const fallbackP =
-      currentWorkspaceScan?.calibrated_prior ?? activeScenario.defaultPrior;
-    runEvaluation(fallbackP, activeScenario.defaultHumanPct);
-  }, [scenarioIdx, samples]);
+      currentWorkspaceScan?.p_h_given_e0 ??
+      currentWorkspaceScan?.calibrated_prior ??
+      activeScenario.defaultImagePosterior;
+    runEvaluation(fallbackP, initialEstimate);
+  }, [scenarioIdx, samples, csvStats]);
+
+  const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      const parsed = parseResponsesCsv(text);
+      if (parsed.length === 0) {
+        setCsvError(
+          "No valid numeric estimates found in CSV. Use columns such as estimate or human_probability (0-1 or 0-100)."
+        );
+        return;
+      }
+      setCsvError(null);
+      setCsvFilename(file.name);
+      setCsvRows(parsed);
+    };
+    reader.onerror = () => {
+      setCsvError("Failed to read CSV file.");
+    };
+    reader.readAsText(file);
+  };
+
+  const handleClearCsv = () => {
+    setCsvFilename(null);
+    setCsvRows([]);
+    setCsvError(null);
+    setHumanEstimatePct(activeScenario.presetHumanPct);
+    runEvaluation(effectiveImageP, activeScenario.presetHumanPct);
+  };
 
   const handleCycleScenario = () => {
     setScenarioIdx((idx) => (idx + 1) % CLINICAL_SCENARIOS.length);
@@ -162,16 +316,18 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
   const bayesPct = evaluation ? evaluation.bayesian_posterior * 100 : 84.6;
   const deltaPct = evaluation ? evaluation.bias_delta * 100 : humanPct - bayesPct;
 
-  // Generate SVG Bell Curve Path centered around Human Estimate on [35%..100%] axis
-  const bellCurvePoints = useMemo(() => {
-    const minX = 35;
+  const chartData = useMemo(() => {
+    const minX = 0;
     const maxX = 100;
     const width = 280;
-    const height = 115;
     const baseY = 105;
-    const peakHeight = 78;
-    const center = Math.max(42, Math.min(92, humanPct));
-    const sigma = 8.5;
+    const peakHeight = 76;
+
+    const toX = (pct: number) =>
+      ((Math.max(minX, Math.min(maxX, pct)) - minX) / (maxX - minX)) * width;
+
+    const center = csvStats ? csvStats.mean : humanPct;
+    const sigma = csvStats ? Math.max(4, csvStats.sd) : 8.5;
 
     const pts: string[] = [];
     for (let i = 0; i <= 60; i++) {
@@ -181,32 +337,85 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
       const y = baseY - g * peakHeight;
       pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
     }
+
     const linePath = `M ${pts.join(" L ")}`;
     const areaPath = `${linePath} L ${width},${baseY} L 0,${baseY} Z`;
-    const humanX = ((center - minX) / (maxX - minX)) * width;
-    const clampedBayes = Math.max(minX, Math.min(maxX, bayesPct));
-    const bayesX = ((clampedBayes - minX) / (maxX - minX)) * width;
-    return { linePath, areaPath, humanX, bayesX, baseY, width, height };
-  }, [humanPct, bayesPct]);
+
+    // Empirical histogram bins (10 bins of 10%) when CSV is loaded
+    const bins = Array.from({ length: 10 }, () => 0);
+    if (csvStats) {
+      for (const v of csvStats.vals) {
+        const idx = Math.min(9, Math.max(0, Math.floor(v / 10)));
+        bins[idx] += 1;
+      }
+    }
+    const maxBin = Math.max(1, ...bins);
+
+    return {
+      linePath,
+      areaPath,
+      humanX: toX(center),
+      bayesX: toX(bayesPct),
+      baseY,
+      width,
+      bins,
+      maxBin,
+      toX,
+    };
+  }, [humanPct, bayesPct, csvStats]);
 
   return (
     <div className="flex-1 flex flex-col h-[calc(100vh-56px)] bg-[#070A0F] p-3.5 gap-3 overflow-hidden select-none">
       {/* Sub-header Bar */}
-      <div className="flex items-center justify-between px-4 py-2 rounded-md bg-[#0E131D] border border-[#1E2736] shrink-0">
+      <div className="flex items-center justify-between px-4 py-2 rounded-md bg-[#0E131D] border border-[#1E2736] shrink-0 gap-3 flex-wrap">
         <div>
-          <div className="text-[13px] font-bold tracking-wide text-[#F0F6FC]">
-            BAYESIAN BIAS LAB
+          <div className="flex items-center gap-2.5">
+            <span className="text-[13px] font-bold tracking-wide text-[#F0F6FC]">
+              BAYESIAN BIAS LAB
+            </span>
+            {csvStats ? (
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#0D2818] text-[#3FB950] border border-[#238636]/60">
+                CSV Data Loaded: {csvFilename} (N={csvStats.n})
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#2D210F] text-[#D29922] border border-[#D29922]/50">
+                Illustrative presets, not collected data
+              </span>
+            )}
           </div>
           <div className="text-[11px] text-[#8B949E]">
-            Cognitive Bias &amp; Probabilistic Calibration Workstation
+            Subjective Probability Estimates vs. Normative Posterior Given the Stated Likelihoods
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <span className="text-[11px] font-mono text-[#C9D1D9]">
-            SCENARIO:{" "}
-            <strong className="text-[#38BDF8]">{activeScenario.caseLabel}</strong>
-          </span>
+        <div className="flex items-center gap-2">
+          <input
+            ref={csvInputRef}
+            type="file"
+            accept=".csv,text/csv"
+            onChange={handleCsvUpload}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={() => csvInputRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#131B26] hover:bg-[#1A2535] text-[#E6EDF3] border border-[#263244] text-[11px] font-medium transition-colors"
+          >
+            <Upload size={12} strokeWidth={1.75} className="text-[#38BDF8]" />
+            <span>Load Responses CSV</span>
+          </button>
+
+          {csvStats && (
+            <button
+              type="button"
+              onClick={handleClearCsv}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#321418] hover:bg-[#44191F] text-[#F85149] border border-[#F85149]/40 text-[11px] font-medium transition-colors"
+            >
+              <X size={12} strokeWidth={1.75} />
+              <span>Clear CSV</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -214,10 +423,19 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#162238] hover:bg-[#1E2F4D] text-[#F0F6FC] border border-[#2563EB]/80 text-[11px] font-medium transition-colors"
           >
             <RefreshCw size={12} strokeWidth={1.75} className="text-[#38BDF8]" />
-            <span>Switch Scenario / Next Case</span>
+            <span>Switch Scenario ({scenarioIdx + 1}/{CLINICAL_SCENARIOS.length})</span>
           </button>
         </div>
       </div>
+
+      {csvError && (
+        <div className="px-3.5 py-1.5 rounded bg-[#321418] border border-[#F85149]/50 text-[11px] font-mono text-[#F85149] flex items-center justify-between shrink-0">
+          <span>{csvError}</span>
+          <button type="button" onClick={() => setCsvError(null)}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {/* 3-Column Bias Lab Grid */}
       <div className="flex-1 grid grid-cols-12 gap-3.5 min-h-0 overflow-hidden">
@@ -247,6 +465,12 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
 
             <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3 mb-3 space-y-2 text-[11px]">
               <div>
+                <div className="font-semibold text-[#F0F6FC]">Scenario:</div>
+                <div className="text-[#38BDF8] text-[10px] font-mono">
+                  {activeScenario.caseLabel}
+                </div>
+              </div>
+              <div>
                 <div className="font-semibold text-[#F0F6FC]">Clinical Presentation:</div>
                 <div className="text-[#8B949E]">{activeScenario.complaint}</div>
               </div>
@@ -257,9 +481,11 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                 </div>
               </div>
               <div>
-                <div className="font-semibold text-[#F0F6FC]">CNN Baseline Prior:</div>
+                <div className="font-semibold text-[#F0F6FC]">
+                  Image Posterior P(H | E0):
+                </div>
                 <div className="text-[#38BDF8] font-mono font-semibold tabular-nums">
-                  P(H) = {(effectivePrior * 100).toFixed(1)}% (DenseNet121 Calibrated Prior)
+                  P(H | E0) = {(effectiveImageP * 100).toFixed(1)}% (prior for E1–E5)
                 </div>
               </div>
             </div>
@@ -267,7 +493,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
 
           <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3">
             <div className="text-[12px] font-semibold text-[#F0F6FC] mb-2">
-              Active Symptoms
+              Active Symptoms (E1–E5)
             </div>
             <div className="space-y-1.5 text-[11px]">
               {catalog.map((ev) => {
@@ -324,16 +550,32 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
           <div>
             <div className="pb-2.5 mb-3 border-b border-[#1E2736]">
               <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC]">
-                PHYSICIAN SUBJECTIVE ESTIMATION LAB
+                SUBJECTIVE ESTIMATION LAB
               </div>
               <div className="text-[11px] text-[#8B949E]">
-                Subjective Clinician Intuition vs. Formal Bayesian Inference
+                Compare a manual or CSV-loaded estimate against the normative posterior given the stated likelihoods
               </div>
             </div>
 
-            <p className="text-[12px] text-center font-medium text-[#E6EDF3] px-2 mb-5">
-              What is your clinical probability estimate for Pneumonia based on this
-              scan &amp; symptoms?
+            {!csvStats ? (
+              <div className="mb-3 px-3 py-2 rounded bg-[#2D210F]/60 border border-[#D29922]/50 text-[10px] font-mono text-[#D29922]">
+                Default slider values (75%, 68%, 72%) are illustrative presets, not collected data. Adjust manually or load real responses via CSV.
+              </div>
+            ) : (
+              <div className="mb-3 px-3 py-2 rounded bg-[#0D2818]/60 border border-[#238636]/60 text-[10px] font-mono text-[#3FB950] space-y-0.5 tabular-nums">
+                <div>
+                  Loaded CSV cohort ({csvFilename}): N={csvStats.n} | Mean=
+                  {csvStats.mean.toFixed(1)}% | Median={csvStats.median.toFixed(1)}% | SD=
+                  {csvStats.sd.toFixed(1)}%
+                </div>
+                <div className="text-[#8B949E]">
+                  Slider initialized to empirical CSV mean; adjust below to test individual values.
+                </div>
+              </div>
+            )}
+
+            <p className="text-[12px] text-center font-medium text-[#E6EDF3] px-2 mb-4">
+              Probability estimate for Pneumonia given scan E0 &amp; active symptoms:
             </p>
 
             {/* Slider with Floating Tooltip Badge */}
@@ -349,21 +591,20 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                 type="range"
                 min={1}
                 max={99}
+                step={0.5}
                 value={humanEstimatePct}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setHumanEstimatePct(val);
-                }}
+                onChange={(e) => setHumanEstimatePct(Number(e.target.value))}
                 className="w-full h-2 bg-[#1E2736] accent-[#38BDF8] rounded-lg cursor-pointer"
               />
             </div>
 
-            <div className="text-center mb-4">
+            <div className="text-center mb-3.5">
               <div className="text-[12px] font-semibold text-[#F0F6FC] tabular-nums">
-                Clinician Estimate: {humanEstimatePct}%
+                {csvStats ? "Evaluated Estimate" : "Preset / Manual Estimate"}:{" "}
+                {humanEstimatePct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-[#8B949E] tabular-nums mt-0.5">
-                Based on baseline scan prior {(effectivePrior * 100).toFixed(1)}% +
+                Image posterior P(H|E0) = {(effectiveImageP * 100).toFixed(1)}% +
                 active clinical findings.
               </div>
             </div>
@@ -371,7 +612,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
             <button
               type="button"
               disabled={evaluating}
-              onClick={() => runEvaluation(effectivePrior, humanEstimatePct)}
+              onClick={() => runEvaluation(effectiveImageP, humanEstimatePct)}
               className="w-full py-2.5 px-4 rounded-md bg-[#162238] hover:bg-[#1E2F4D] border border-[#2563EB] text-[#F0F6FC] font-mono text-[12px] font-semibold tracking-wide transition-colors mb-4"
             >
               <div>EVALUATE COGNITIVE BIAS</div>
@@ -386,7 +627,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
               <div className="grid grid-cols-2 divide-x divide-[#1E2736] text-center pb-3 border-b border-[#1E2736]">
                 <div>
                   <div className="text-[10px] font-mono text-[#8B949E] uppercase">
-                    HUMAN ESTIMATE:
+                    {csvStats ? "CSV / HUMAN ESTIMATE:" : "PRESET / HUMAN:"}
                   </div>
                   <div className="font-mono text-2xl font-bold text-[#38BDF8] mt-1 tabular-nums">
                     {(evaluation.human_probability * 100).toFixed(1)}%
@@ -395,7 +636,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
 
                 <div>
                   <div className="text-[10px] font-mono text-[#8B949E] uppercase">
-                    BAYESIAN POSTERIOR:
+                    NORMATIVE POSTERIOR:
                   </div>
                   <div className="font-mono text-2xl font-bold text-[#F0F6FC] mt-1 tabular-nums">
                     {(evaluation.bayesian_posterior * 100).toFixed(1)}%
@@ -447,19 +688,18 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
           )}
         </section>
 
-        {/* COLUMN 3: Cognitive Calibration Metrics & Bell Curve */}
+        {/* COLUMN 3: Calibration Distribution & Empirical CSV Plot */}
         <section className="col-span-4 bg-[#0E131D] border border-[#1E2736] rounded-md p-4 flex flex-col justify-between overflow-y-auto">
           <div>
             <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC] pb-2.5 mb-3 border-b border-[#1E2736]">
-              COGNITIVE CALIBRATION METRICS
+              CALIBRATION COMPARISON
             </div>
 
-            {/* SVG Bell Curve vs Exact Bayesian Ground Truth */}
             <div className="bg-[#090D14] border border-[#1E2736] rounded-md p-3 mb-3">
               <svg
-                viewBox="0 0 280 132"
+                viewBox="0 0 280 134"
                 className="w-full h-36 overflow-visible"
-                aria-label="Cohort Calibration Graph"
+                aria-label="Calibration Comparison Graph"
               >
                 <defs>
                   <linearGradient id="bellFill" x1="0" y1="0" x2="0" y2="1">
@@ -468,69 +708,110 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                   </linearGradient>
                 </defs>
 
-                {/* Grid baselines */}
+                {/* Grid baseline */}
                 <line
                   x1="0"
-                  y1={bellCurvePoints.baseY}
+                  y1={chartData.baseY}
                   x2="280"
-                  y2={bellCurvePoints.baseY}
+                  y2={chartData.baseY}
                   stroke="#263244"
                   strokeWidth="1"
                 />
 
-                {/* Bell curve area & stroke */}
-                <path d={bellCurvePoints.areaPath} fill="url(#bellFill)" />
-                <path
-                  d={bellCurvePoints.linePath}
-                  fill="none"
-                  stroke="#38BDF8"
-                  strokeWidth="2"
-                />
+                {csvStats ? (
+                  <>
+                    {/* Empirical histogram bars from loaded CSV */}
+                    {chartData.bins.map((count, idx) => {
+                      if (count === 0) return null;
+                      const barH = (count / chartData.maxBin) * 70;
+                      const barW = 280 / 10 - 3;
+                      const x = idx * (280 / 10) + 1.5;
+                      return (
+                        <rect
+                          key={idx}
+                          x={x}
+                          y={chartData.baseY - barH}
+                          width={barW}
+                          height={barH}
+                          fill="#38BDF8"
+                          fillOpacity="0.45"
+                          stroke="#38BDF8"
+                          strokeWidth="0.75"
+                          rx="1"
+                        />
+                      );
+                    })}
+                    {/* Individual response ticks */}
+                    {csvStats.vals.map((v, idx) => (
+                      <circle
+                        key={idx}
+                        cx={chartData.toX(v)}
+                        cy={chartData.baseY - 2}
+                        r="2"
+                        fill="#7DD3FC"
+                      />
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {/* Illustrative preset reference curve (not collected data) */}
+                    <path d={chartData.areaPath} fill="url(#bellFill)" />
+                    <path
+                      d={chartData.linePath}
+                      fill="none"
+                      stroke="#38BDF8"
+                      strokeWidth="1.75"
+                      strokeDasharray="4,3"
+                    />
+                  </>
+                )}
 
-                {/* Human Estimate dashed vertical line */}
+                {/* Human / CSV mean dashed vertical line */}
                 <line
-                  x1={bellCurvePoints.humanX}
+                  x1={chartData.humanX}
                   y1="14"
-                  x2={bellCurvePoints.humanX}
-                  y2={bellCurvePoints.baseY}
+                  x2={chartData.humanX}
+                  y2={chartData.baseY}
                   stroke="#8B949E"
                   strokeWidth="1.2"
                   strokeDasharray="3,3"
                 />
                 <text
-                  x={Math.max(40, Math.min(230, bellCurvePoints.humanX - 6))}
+                  x={Math.max(55, Math.min(225, chartData.humanX - 5))}
                   y="11"
                   textAnchor="end"
                   fill="#38BDF8"
                   fontSize="8.5"
                   fontFamily="Inter"
                 >
-                  Human Estimate ({humanPct.toFixed(0)}%)
+                  {csvStats
+                    ? `CSV Mean (${csvStats.mean.toFixed(1)}%)`
+                    : `Preset (${humanPct.toFixed(0)}%)`}
                 </text>
 
-                {/* Exact Bayesian Ground Truth solid green vertical line */}
+                {/* Normative Posterior solid green vertical line */}
                 <line
-                  x1={bellCurvePoints.bayesX}
+                  x1={chartData.bayesX}
                   y1="14"
-                  x2={bellCurvePoints.bayesX}
-                  y2={bellCurvePoints.baseY}
+                  x2={chartData.bayesX}
+                  y2={chartData.baseY}
                   stroke="#3FB950"
                   strokeWidth="1.75"
                 />
                 <text
-                  x={Math.min(275, Math.max(50, bellCurvePoints.bayesX + 5))}
-                  y="19"
-                  textAnchor="start"
+                  x={Math.min(276, Math.max(55, chartData.bayesX + 4))}
+                  y="21"
+                  textAnchor={chartData.bayesX > 180 ? "end" : "start"}
                   fill="#3FB950"
                   fontSize="8.5"
                   fontFamily="Inter"
                 >
-                  Exact Bayesian: {bayesPct.toFixed(1)}%
+                  Normative: {bayesPct.toFixed(1)}%
                 </text>
 
-                {/* X-axis tick labels */}
-                {[40, 50, 60, 70, 80, 90, 100].map((tick) => {
-                  const tx = ((tick - 35) / 65) * 280;
+                {/* X-axis ticks */}
+                {[0, 20, 40, 60, 80, 100].map((tick) => {
+                  const tx = (tick / 100) * 280;
                   return (
                     <text
                       key={tick}
@@ -547,33 +828,39 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                 })}
                 <text
                   x="140"
-                  y="130"
+                  y="131"
                   textAnchor="middle"
                   fill="#8B949E"
-                  fontSize="8.5"
+                  fontSize="8"
                   fontFamily="Inter"
                 >
-                  Probability Calibration Distribution
+                  {csvStats
+                    ? `Empirical CSV Distribution (N=${csvStats.n})`
+                    : "Illustrative preset curve (not collected data)"}
                 </text>
               </svg>
             </div>
 
-            {/* Why Does This Discrepancy Occur + Formula Box */}
+            {/* Formula & Independence Caveat Box */}
             <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3 mb-3">
               <div className="text-[12px] font-semibold text-[#F0F6FC] mb-1">
-                Why Does This Discrepancy Occur?
+                Sequential Updating Rule &amp; CSV Format
               </div>
               <p className="text-[11px] text-[#8B949E] leading-relaxed mb-2">
-                Humans naturally average or add risk factors intuitively, whereas
-                Bayes&apos; Theorem multiplies conditional likelihood ratios
-                sequentially:
+                Updates start from image posterior P(H|E0) and multiply conditional
+                likelihood ratios sequentially, assuming conditional independence
+                (correlated symptoms can overstate confidence):
               </p>
-              <div className="bg-[#090D14] border border-[#1E2736] rounded px-3 py-2 font-mono text-[11px] text-center text-[#E6EDF3] mb-2">
-                P(H|E) = [ P(H) · LR ] / [ P(H) · LR + (1 − P(H)) ]
+              <div className="bg-[#090D14] border border-[#1E2736] rounded px-3 py-2 font-mono text-[10.5px] text-center text-[#E6EDF3] mb-2">
+                P(H|E0..En) = [ P · LR ] / [ P · LR + (1 − P) ]
               </div>
-              <div className="text-[11px] font-mono text-[#C9D1D9] tabular-nums">
-                Cumulative Likelihood Ratio (LR_joint):{" "}
+              <div className="text-[11px] font-mono text-[#C9D1D9] tabular-nums mb-1.5">
+                Combined Likelihood Ratio (Λ):{" "}
                 <strong className="text-[#38BDF8]">{jointLr.toFixed(2)}</strong>
+              </div>
+              <div className="text-[10px] font-mono text-[#8B949E]">
+                CSV columns: <code>estimate</code> (or <code>human_probability</code>),
+                optional <code>scenario_id</code>, <code>participant_id</code>
               </div>
             </div>
           </div>
@@ -581,13 +868,12 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
           {/* Interactive Dual-Point Calibration Gauge */}
           <div>
             <div className="text-[12px] font-semibold text-[#F0F6FC] mb-2">
-              Interactive Calibration Gauge
+              Estimate vs. Normative Posterior Gauge
             </div>
 
             <div className="bg-[#090D14] border border-[#1E2736] rounded-md p-3">
               <div className="relative pt-5 pb-7">
                 <div className="w-full h-2.5 rounded-full bg-[#162238] border border-[#263244] relative">
-                  {/* Highlighted discrepancy segment between Human and Bayes */}
                   <div
                     className="absolute top-0 bottom-0 bg-[#38BDF8]/40 rounded-full"
                     style={{
@@ -597,24 +883,22 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                   />
                 </div>
 
-                {/* Human Marker */}
                 <div
                   className="absolute top-[17px] -translate-x-1/2 flex flex-col items-center"
                   style={{ left: `${humanPct}%` }}
                 >
                   <span className="absolute -top-5 text-[9px] font-mono text-[#38BDF8] whitespace-nowrap tabular-nums">
-                    Human ({humanPct.toFixed(0)}%)
+                    {csvStats ? "CSV/Est" : "Preset"} ({humanPct.toFixed(0)}%)
                   </span>
                   <div className="w-3.5 h-3.5 rounded-full bg-[#2563EB] border-2 border-[#F0F6FC]" />
                 </div>
 
-                {/* Bayes Marker */}
                 <div
                   className="absolute top-[17px] -translate-x-1/2 flex flex-col items-center"
                   style={{ left: `${bayesPct}%` }}
                 >
                   <span className="absolute -top-5 text-[9px] font-mono text-[#3FB950] whitespace-nowrap tabular-nums">
-                    Bayes ({bayesPct.toFixed(1)}%)
+                    Normative ({bayesPct.toFixed(1)}%)
                   </span>
                   <div className="w-3.5 h-3.5 rounded-full bg-[#10B981] border-2 border-[#F0F6FC]" />
                 </div>

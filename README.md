@@ -78,10 +78,12 @@ Trained in [`ml_training/train_pneumobayes.ipynb`](ml_training/train_pneumobayes
   <img src="ml_training/evaluation_plots/gradcam_samples.png" alt="Grad-CAM Samples" width="75%" />
 </p>
 
-## Bayesian Inference
+## Bayesian Inference & Decision Threshold
+
+The calibrated CNN output is treated as image evidence `E0` (`P(H | E0)`), which serves as the starting prior for sequential updates over symptoms `E1–E5` (assuming conditional independence given `H` and `H^c`; correlated clinical symptoms can overstate confidence):
 
 ```text
-P(H | E) = (P(H) * LR) / (P(H) * LR + (1 - P(H)))
+P(H | E0..En) = (P * LR) / (P * LR + (1 - P))
 ```
 
 | ID | Symptom | `P(E \| H)` | `P(E \| H^c)` | `LR+` | `LR-` |
@@ -92,18 +94,20 @@ P(H | E) = (P(H) * LR) / (P(H) * LR + (1 - P(H)))
 | `E4` | Hypoxemia (SpO2 < 94%) | 0.68 | 0.06 | 11.33 | 0.34 |
 | `E5` | Pleuritic Chest Pain / Leukocytosis | 0.55 | 0.14 | 3.93 | 0.52 |
 
-Decision zones (boundary `0.50`): `< 0.40` Normal, `0.40 – 0.60` Uncertain, `> 0.60` Pneumonia.
+Decision rule (`backend/app/config.py`):
+- `DECISION_MODE = "loss"` (default): minimum-risk threshold `p > C_false_alarm / (C_false_alarm + C_miss)` with a ±0.05 review band around it. Default 1:5 (`LOSS_COST_FALSE_ALARM = 1.0`, `LOSS_COST_MISS = 5.0`) gives `0.1667`; a 1:10 ratio gives `0.0909`. The cost ratio is a clinical sensitivity parameter.
+- `DECISION_MODE = "fixed"`: reproduces the fixed `0.40 – 0.60` uncertainty band around `0.50`.
 
 ## API Endpoints
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/v1/health` | Model status, temperature, thresholds, evidence catalog |
+| `GET` | `/api/v1/health` | Model status, temperature, computed threshold & review band, evidence catalog |
 | `GET` | `/api/v1/samples` | Bundled test-set sample scans |
-| `POST` | `/api/v1/samples/{sample_id}/analyze` | DenseNet121 + Grad-CAM on sample scan |
-| `POST` | `/api/v1/analyze` | DenseNet121 + Grad-CAM on uploaded X-ray |
-| `POST` | `/api/v1/bayes/update` | Sequential posterior & step trace |
-| `POST` | `/api/v1/bias/evaluate` | Manual estimate vs Bayesian posterior |
+| `POST` | `/api/v1/samples/{sample_id}/analyze` | DenseNet121 + Grad-CAM on sample scan (`503` if weights absent) |
+| `POST` | `/api/v1/analyze` | DenseNet121 + Grad-CAM on uploaded JPEG/PNG (`503` if weights absent, `400` on OOD/invalid input) |
+| `POST` | `/api/v1/bayes/update` | Sequential normative posterior & step trace from `p_h_given_e0` (alias `prior`) |
+| `POST` | `/api/v1/bias/evaluate` | Manual or CSV estimate vs normative posterior given the stated likelihoods |
 
 ## Running Locally
 
