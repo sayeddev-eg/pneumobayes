@@ -132,7 +132,10 @@ export const App: React.FC = () => {
         );
         const resetStates = { ...INITIAL_EVIDENCE_STATES };
         setEvidenceStates(resetStates);
-        await runBayesUpdate(scanRes.calibrated_prior, resetStates);
+        await runBayesUpdate(
+          scanRes.p_h_given_e0 ?? scanRes.calibrated_prior,
+          resetStates
+        );
       } catch (err) {
         setErrorBanner(
           err instanceof Error ? err.message : "Failed to analyze sample scan."
@@ -164,7 +167,10 @@ export const App: React.FC = () => {
         );
         const resetStates = { ...INITIAL_EVIDENCE_STATES };
         setEvidenceStates(resetStates);
-        await runBayesUpdate(scanRes.calibrated_prior, resetStates);
+        await runBayesUpdate(
+          scanRes.p_h_given_e0 ?? scanRes.calibrated_prior,
+          resetStates
+        );
       } catch (err) {
         setErrorBanner(
           err instanceof Error ? err.message : "Failed to analyze uploaded image."
@@ -215,14 +221,20 @@ export const App: React.FC = () => {
       [evidenceId]: newState,
     };
     setEvidenceStates(nextStates);
-    await runBayesUpdate(currentScan.calibrated_prior, nextStates);
+    await runBayesUpdate(
+      currentScan.p_h_given_e0 ?? currentScan.calibrated_prior,
+      nextStates
+    );
   };
 
   const handleResetEvidence = async () => {
     if (!currentScan) return;
     const resetStates = { ...INITIAL_EVIDENCE_STATES };
     setEvidenceStates(resetStates);
-    await runBayesUpdate(currentScan.calibrated_prior, resetStates);
+    await runBayesUpdate(
+      currentScan.p_h_given_e0 ?? currentScan.calibrated_prior,
+      resetStates
+    );
   };
 
   const catalog = health?.evidence_catalog ?? FALLBACK_CATALOG;
@@ -339,14 +351,24 @@ export const App: React.FC = () => {
 
             <aside className="w-[46%] h-full min-h-0 flex flex-col bg-[#0E131D] border border-[#1E2736] rounded-md overflow-hidden">
               <DecisionGauge
-                prior={currentScan?.calibrated_prior ?? null}
+                imagePosterior={
+                  currentScan?.p_h_given_e0 ?? currentScan?.calibrated_prior ?? null
+                }
                 posterior={
-                  bayesResult?.posterior ?? currentScan?.calibrated_prior ?? null
+                  bayesResult?.posterior ??
+                  currentScan?.p_h_given_e0 ??
+                  currentScan?.calibrated_prior ??
+                  null
                 }
                 decisionZone={activeDecisionZone}
                 decisionLabel={
                   bayesResult?.decision_label ?? currentScan?.decision_label ?? null
                 }
+                decisionBoundary={health?.decision_boundary}
+                uncertaintyBand={health?.uncertainty_band}
+                decisionMode={health?.decision_mode}
+                lossCosts={health?.loss_costs}
+                disclaimer={currentScan?.disclaimer ?? health?.disclaimer}
                 latencyMs={bayesResult?.latency_ms}
               />
 
