@@ -10,16 +10,24 @@
 @tailwind utilities;
 
 @layer base {
-  html,
+  html {
+    background-color: #1e2736;
+    color: #f1f5f9;
+    overflow-y: auto;
+    overflow-x: clip;
+    scroll-behavior: smooth;
+  }
+
   body,
   #root {
-    height: 100%;
+    min-height: 100vh;
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #090B0E;
-    color: #E6EDF3;
+    background-color: #1e2736;
+    color: #f1f5f9;
     font-family: "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
 
   .font-mono,
@@ -28,20 +36,67 @@
   }
 }
 
-::-webkit-scrollbar {
-  width: 6px;
+@layer components {
+  .glass-card {
+    background: linear-gradient(
+      180deg,
+      rgba(38, 50, 69, 0.92) 0%,
+      rgba(33, 44, 62, 0.95) 100%
+    );
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 14px 36px -20px rgba(7, 11, 20, 0.65);
+  }
+
+  .glass-pill {
+    background: rgba(48, 62, 84, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(148, 163, 184, 0.26);
+  }
+}
+
+input[type="range"].sleek-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #3e4f69;
   height: 6px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+input[type="range"].sleek-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #38bdf8;
+  border: 2.5px solid #f1f5f9;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].sleek-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #090B0E;
+  background: #1e2736;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232B36;
-  border-radius: 3px;
+  background: #3e4f69;
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #8B949E;
+  background: #5b7294;
 }
