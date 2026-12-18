@@ -1,12 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import {
-  Activity,
-  AlertCircle,
-  FlaskConical,
-  FolderOpen,
-  LayoutGrid,
-  X,
-} from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { AlertCircle, X } from "lucide-react";
 import {
   analyzeSampleById,
   analyzeUploadedFile,
@@ -100,9 +94,9 @@ export const App: React.FC = () => {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const runBayesUpdate = useCallback(
-    async (prior: number, states: Record<string, EvidenceState>) => {
+    async (pE0: number, states: Record<string, EvidenceState>) => {
       try {
-        const res = await updateBayesianPosterior(prior, states);
+        const res = await updateBayesianPosterior(pE0, states);
         setBayesResult(res);
       } catch (err) {
         setErrorBanner(
@@ -201,7 +195,7 @@ export const App: React.FC = () => {
         setErrorBanner(
           err instanceof Error
             ? `Backend connection warning: ${err.message}`
-            : "Could not connect to FastAPI server on port 8000."
+            : "Could not connect to FastAPI server."
         );
       }
     }
@@ -241,155 +235,172 @@ export const App: React.FC = () => {
   const activeDecisionZone =
     bayesResult?.decision_zone ?? currentScan?.initial_decision ?? null;
 
+  // Soft harmonious ambient radial tint aligned with live diagnosis zone
+  const auraColor =
+    activeDecisionZone === "PNEUMONIA"
+      ? "rgba(251, 113, 133, 0.14)"
+      : activeDecisionZone === "UNCERTAIN"
+      ? "rgba(251, 191, 36, 0.12)"
+      : activeDecisionZone === "NORMAL"
+      ? "rgba(52, 211, 153, 0.12)"
+      : "rgba(56, 189, 248, 0.12)";
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#070A0F] text-[#E6EDF3] font-sans overflow-hidden">
+    <div className="relative min-h-screen w-full flex flex-col bg-[#1E2736] text-[#F1F5F9] font-sans overflow-x-clip">
+      {/* Subtle Ambient Aura */}
+      <div
+        className="pointer-events-none fixed inset-0 transition-all duration-700"
+        style={{
+          background: `radial-gradient(58% 42% at 22% 8%, ${auraColor} 0%, transparent 70%), radial-gradient(45% 38% at 86% 12%, rgba(56, 189, 248, 0.11) 0%, transparent 70%)`,
+        }}
+      />
+
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
         health={health}
-        samples={samples}
-        selectedSampleId={selectedSampleId}
-        onSelectSample={handleLoadSample}
         onUploadFile={handleUploadFile}
         isLoading={isLoadingScan}
-        currentDecisionZone={activeDecisionZone}
       />
 
-      {errorBanner && (
-        <div className="px-4 py-1.5 bg-[#181E27] border-b border-[#F85149] flex items-center justify-between text-[12px] font-mono text-[#F85149] shrink-0">
-          <div className="flex items-center gap-2">
-            <AlertCircle size={14} strokeWidth={1.5} />
-            <span>{errorBanner}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setErrorBanner(null)}
-            className="text-[#8B949E] hover:text-[#E6EDF3]"
+      <AnimatePresence>
+        {errorBanner && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="max-w-[1560px] w-full mx-auto px-4 sm:px-6 pt-1 z-20"
           >
-            <X size={14} strokeWidth={1.5} />
-          </button>
-        </div>
-      )}
-
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Slim Navigation Rail */}
-        <aside className="w-16 bg-[#0B0F17] border-r border-[#1E2736] flex flex-col items-center justify-between py-3 shrink-0 select-none">
-          <div className="flex flex-col items-center gap-2 w-full px-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab("workspace")}
-              className={`w-full py-2 rounded flex flex-col items-center gap-1 transition-all border-l-2 ${
-                activeTab === "workspace"
-                  ? "bg-[#131C2E] border-[#38BDF8] text-[#38BDF8]"
-                  : "border-transparent text-[#8B949E] hover:text-[#E6EDF3]"
-              }`}
-            >
-              <LayoutGrid size={17} strokeWidth={1.75} />
-              <span className="text-[9px] font-medium leading-tight text-center">
-                Workspace
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("bias_lab")}
-              className={`w-full py-2 rounded flex flex-col items-center gap-1 transition-all border-l-2 ${
-                activeTab === "bias_lab"
-                  ? "bg-[#131C2E] border-[#38BDF8] text-[#38BDF8]"
-                  : "border-transparent text-[#8B949E] hover:text-[#E6EDF3]"
-              }`}
-            >
-              <FlaskConical size={17} strokeWidth={1.75} />
-              <span className="text-[9px] font-medium leading-tight text-center">
-                Bias Lab
-              </span>
-            </button>
-
-            {samples.length > 0 && (
-              <div className="w-full pt-2 mt-1 border-t border-[#1E2736] flex flex-col items-center gap-1.5">
-                <FolderOpen size={13} className="text-[#8B949E] mb-0.5" />
-                {samples.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab("workspace");
-                      handleLoadSample(s.id);
-                    }}
-                    title={s.title}
-                    className={`w-full py-1 rounded text-[10px] font-mono transition-colors ${
-                      selectedSampleId === s.id
-                        ? "bg-[#162238] text-[#38BDF8] border border-[#2563EB]/60 font-semibold"
-                        : "text-[#8B949E] hover:text-[#E6EDF3] hover:bg-[#111722]"
-                    }`}
-                  >
-                    C0{idx + 1}
-                  </button>
-                ))}
+            <div className="px-4 py-2.5 rounded-xl bg-[#432431] border border-[#FB7185]/45 flex items-center justify-between text-xs font-mono text-[#FDA4AF]">
+              <div className="flex items-center gap-2">
+                <AlertCircle size={15} />
+                <span>{errorBanner}</span>
               </div>
-            )}
-          </div>
-
-          <div className="flex flex-col items-center gap-1 text-[#8B949E]">
-            <div className="w-7 h-7 rounded-full bg-[#131C2E] border border-[#263244] flex items-center justify-center text-[#38BDF8]">
-              <Activity size={13} strokeWidth={1.75} />
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                className="text-[#FDA4AF]/80 hover:text-white"
+              >
+                <X size={15} />
+              </button>
             </div>
-            <span className="text-[9px] font-mono">CDSS</span>
-          </div>
-        </aside>
-
-        {/* Main Workspace / Bias Lab Content Area */}
-        {activeTab === "workspace" ? (
-          <main className="flex-1 flex gap-3.5 p-3.5 w-full min-h-0 overflow-hidden bg-[#070A0F]">
-            <div className="w-[54%] h-full min-h-0">
-              <XRayViewport
-                scan={currentScan}
-                isLoading={isLoadingScan}
-                onUploadFile={handleUploadFile}
-              />
-            </div>
-
-            <aside className="w-[46%] h-full min-h-0 flex flex-col bg-[#0E131D] border border-[#1E2736] rounded-md overflow-hidden">
-              <DecisionGauge
-                imagePosterior={
-                  currentScan?.p_h_given_e0 ?? currentScan?.calibrated_prior ?? null
-                }
-                posterior={
-                  bayesResult?.posterior ??
-                  currentScan?.p_h_given_e0 ??
-                  currentScan?.calibrated_prior ??
-                  null
-                }
-                decisionZone={activeDecisionZone}
-                decisionLabel={
-                  bayesResult?.decision_label ?? currentScan?.decision_label ?? null
-                }
-                decisionBoundary={health?.decision_boundary}
-                uncertaintyBand={health?.uncertainty_band}
-                decisionMode={health?.decision_mode}
-                lossCosts={health?.loss_costs}
-                disclaimer={currentScan?.disclaimer ?? health?.disclaimer}
-                latencyMs={bayesResult?.latency_ms}
-              />
-
-              <EvidencePanel
-                catalog={catalog}
-                evidenceStates={evidenceStates}
-                onChangeState={handleEvidenceChange}
-                onResetAll={handleResetEvidence}
-                disabled={!currentScan || isLoadingScan}
-              />
-
-              <BayesTraceTable steps={bayesResult?.step_trace ?? []} />
-            </aside>
-          </main>
-        ) : (
-          <BiasLabView
-            catalog={catalog}
-            samples={samples}
-            currentWorkspaceScan={currentScan}
-          />
+          </motion.div>
         )}
+      </AnimatePresence>
+
+      <div className="relative z-10 flex-1">
+        <AnimatePresence mode="wait">
+          {activeTab === "workspace" ? (
+            <motion.main
+              key="workspace"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              transition={{ duration: 0.22 }}
+              className="max-w-[1560px] w-full mx-auto px-4 sm:px-6 pt-2 pb-12 space-y-4"
+            >
+              {/* Clean Horizontal Sample Case Selector */}
+              {samples.length > 0 && (
+                <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                  <span className="text-xs font-medium text-[#9FB0C7] shrink-0 mr-1">
+                    Sample Cases:
+                  </span>
+                  {samples.map((s) => {
+                    const active = selectedSampleId === s.id;
+                    const pE0 = s.p_h_given_e0 ?? s.calibrated_prior;
+                    return (
+                      <motion.button
+                        key={s.id}
+                        type="button"
+                        whileHover={{ y: -1 }}
+                        whileTap={{ scale: 0.98 }}
+                        disabled={isLoadingScan}
+                        onClick={() => handleLoadSample(s.id)}
+                        className={`flex items-center gap-2.5 px-3.5 py-2 rounded-full border text-xs font-medium shrink-0 transition-all disabled:opacity-50 ${
+                          active
+                            ? "bg-[#38BDF8] text-[#1E2736] border-[#7DD3FC] font-semibold shadow-md shadow-[#38BDF8]/20"
+                            : "bg-[#263245] text-[#CBD5E1] border-[#3E4F69] hover:bg-[#303E54] hover:text-[#F1F5F9]"
+                        }`}
+                      >
+                        <span>{s.title}</span>
+                        {typeof pE0 === "number" && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono tabular-nums ${
+                              active
+                                ? "bg-[#1E2736]/20 text-[#1E2736]"
+                                : "bg-[#1F2A3B] text-[#9FB0C7]"
+                            }`}
+                          >
+                            {(pE0 * 100).toFixed(0)}%
+                          </span>
+                        )}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Spacious 2-Column Interactive Studio */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-6 lg:sticky lg:top-24">
+                  <XRayViewport
+                    scan={currentScan}
+                    isLoading={isLoadingScan}
+                    onUploadFile={handleUploadFile}
+                  />
+                </div>
+
+                <div className="lg:col-span-6 flex flex-col gap-4">
+                  <DecisionGauge
+                    imagePosterior={
+                      currentScan?.p_h_given_e0 ?? currentScan?.calibrated_prior ?? null
+                    }
+                    posterior={
+                      bayesResult?.posterior ??
+                      currentScan?.p_h_given_e0 ??
+                      currentScan?.calibrated_prior ??
+                      null
+                    }
+                    decisionZone={activeDecisionZone}
+                    decisionLabel={
+                      bayesResult?.decision_label ?? currentScan?.decision_label ?? null
+                    }
+                    decisionBoundary={health?.decision_boundary}
+                    uncertaintyBand={health?.uncertainty_band}
+                    decisionMode={health?.decision_mode}
+                    lossCosts={health?.loss_costs}
+                    disclaimer={currentScan?.disclaimer ?? health?.disclaimer}
+                    latencyMs={bayesResult?.latency_ms}
+                  />
+
+                  <EvidencePanel
+                    catalog={catalog}
+                    evidenceStates={evidenceStates}
+                    onChangeState={handleEvidenceChange}
+                    onResetAll={handleResetEvidence}
+                    disabled={!currentScan || isLoadingScan}
+                  />
+
+                  <BayesTraceTable steps={bayesResult?.step_trace ?? []} />
+                </div>
+              </div>
+            </motion.main>
+          ) : (
+            <motion.div
+              key="bias_lab"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              transition={{ duration: 0.22 }}
+            >
+              <BiasLabView
+                catalog={catalog}
+                samples={samples}
+                currentWorkspaceScan={currentScan}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

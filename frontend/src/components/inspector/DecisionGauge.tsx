@@ -1,4 +1,6 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { motion, useSpring } from "framer-motion";
+import { AlertCircle, CheckCircle2, ShieldAlert } from "lucide-react";
 import type { DecisionMode, DecisionZone } from "../../types/diagnosis";
 
 interface DecisionGaugeProps {
@@ -31,192 +33,181 @@ export const DecisionGauge: React.FC<DecisionGaugeProps> = ({
   const effectivePost = posterior ?? effectiveImageP;
   const delta = effectivePost - effectiveImageP;
 
+  const springPct = useSpring(effectivePost * 100, {
+    stiffness: 180,
+    damping: 26,
+  });
+  const [displayPct, setDisplayPct] = useState<number>(effectivePost * 100);
+
+  useEffect(() => {
+    springPct.set(effectivePost * 100);
+  }, [effectivePost, springPct]);
+
+  useEffect(() => {
+    const unsub = springPct.on("change", (v) => setDisplayPct(v));
+    return unsub;
+  }, [springPct]);
+
   const bandLowPct = Math.max(0, Math.min(100, uncertaintyBand[0] * 100));
   const bandHighPct = Math.max(bandLowPct, Math.min(100, uncertaintyBand[1] * 100));
   const thresholdPct = Math.max(0, Math.min(100, decisionBoundary * 100));
 
-  const zoneConfig: Record<
+  const zoneStyles: Record<
     DecisionZone,
     {
-      badgeBg: string;
-      badgeBorder: string;
-      textColor: string;
-      shortTitle: string;
+      pill: string;
+      title: string;
+      icon: React.ReactNode;
     }
   > = {
     NORMAL: {
-      badgeBg: "bg-[#0D2818]",
-      badgeBorder: "border-[#238636]",
-      textColor: "text-[#3FB950]",
-      shortTitle: "Normal Scan",
+      pill: "bg-[#173D36] text-[#6EE7B7] border-[#34D399]/40",
+      title: "Low Risk (Normal)",
+      icon: <CheckCircle2 size={14} />,
     },
     UNCERTAIN: {
-      badgeBg: "bg-[#2D210F]",
-      badgeBorder: "border-[#D29922]",
-      textColor: "text-[#D29922]",
-      shortTitle: "Uncertain — Physician Review",
+      pill: "bg-[#3D3520] text-[#FDE68A] border-[#FBBF24]/40",
+      title: "Review Required",
+      icon: <AlertCircle size={14} />,
     },
     PNEUMONIA: {
-      badgeBg: "bg-[#321418]",
-      badgeBorder: "border-[#F85149]/60",
-      textColor: "text-[#F85149]",
-      shortTitle: "Pneumonia Detected",
+      pill: "bg-[#432431] text-[#FDA4AF] border-[#FB7185]/45",
+      title: "Pneumonia Flagged",
+      icon: <ShieldAlert size={14} />,
     },
   };
 
-  const activeZone = decisionZone ? zoneConfig[decisionZone] : null;
-  const imagePct = Math.max(3, Math.min(97, effectiveImageP * 100));
-  const postPct = Math.max(3, Math.min(97, effectivePost * 100));
-  const isClose = Math.abs(postPct - imagePct) < 16;
-  const imageOffsetPx = isClose ? (imagePct <= postPct ? -36 : 36) : 0;
-  const postOffsetPx = isClose ? (postPct >= imagePct ? 36 : -36) : 0;
+  const activeZone = decisionZone ? zoneStyles[decisionZone] : null;
+  const imagePct = Math.max(2, Math.min(98, effectiveImageP * 100));
+  const postPct = Math.max(2, Math.min(98, effectivePost * 100));
 
   const thresholdDesc =
     decisionMode === "loss" && lossCosts
-      ? `Loss threshold ${thresholdPct.toFixed(1)}% (C_fa=${lossCosts.false_alarm}:C_miss=${lossCosts.miss})`
+      ? `Loss-matrix threshold ${thresholdPct.toFixed(1)}% (C_fa ${lossCosts.false_alarm} : C_miss ${lossCosts.miss})`
       : decisionMode === "loss"
-      ? `Loss threshold ${thresholdPct.toFixed(1)}%`
-      : `Fixed boundary (${thresholdPct.toFixed(0)}%)`;
+      ? `Loss-matrix threshold ${thresholdPct.toFixed(1)}%`
+      : `Fixed decision boundary (${thresholdPct.toFixed(0)}%)`;
 
   return (
-    <div className="bg-[#0E131D] border-b border-[#1E2736] px-5 pt-4 pb-3 shrink-0 select-none">
-      <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-[#1E2736]">
-        <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC]">
-          BAYESIAN DECISION ENGINE
+    <div className="glass-card rounded-2xl p-5 shrink-0 select-none">
+      <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[#9FB0C7]">
+          Normative Posterior
         </span>
-        {typeof latencyMs === "number" && (
-          <span className="text-[10px] font-mono text-[#8B949E] tabular-nums">
-            Update: {latencyMs.toFixed(2)} ms
+        <div className="flex items-center gap-2.5">
+          {typeof latencyMs === "number" && (
+            <span className="text-[11px] font-mono text-[#9FB0C7] tabular-nums">
+              {latencyMs.toFixed(2)} ms
+            </span>
+          )}
+          <span className="text-[11px] font-medium text-[#FDE68A]">
+            {disclaimer ?? DEFAULT_DISCLAIMER}
           </span>
-        )}
+        </div>
       </div>
 
       {imagePosterior === null || activeZone === null ? (
-        <div className="py-5 text-center border border-[#1E2736] rounded bg-[#090D14] text-[12px] text-[#8B949E]">
-          Select or upload a radiograph to compute P(H|E0) and Bayesian updates.
+        <div className="py-6 text-center rounded-xl border border-dashed border-[#3E4F69] bg-[#1F2A3B]/60 text-xs text-[#9FB0C7]">
+          Select or upload a radiograph to compute P(H | E0).
         </div>
       ) : (
         <>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-[12px] font-medium text-[#C9D1D9]">
-              Normative Posterior &amp; Decision Threshold
-            </span>
-            <span className="text-[10px] font-mono text-[#D29922]">
-              {disclaimer ?? DEFAULT_DISCLAIMER}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3.5 mb-3">
-            <span className="font-mono text-[34px] leading-none font-bold text-[#F0F6FC] tabular-nums">
-              {(effectivePost * 100).toFixed(1)}%
-            </span>
-
-            <div>
-              <span
-                className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold border ${activeZone.badgeBg} ${activeZone.badgeBorder} ${activeZone.textColor}`}
-              >
-                {activeZone.shortTitle}
+          <div className="flex items-end justify-between gap-4 flex-wrap mb-4">
+            <div className="flex items-baseline gap-3 flex-wrap">
+              <span className="font-mono text-4xl sm:text-[42px] leading-none font-bold text-[#F1F5F9] tabular-nums tracking-tight">
+                {displayPct.toFixed(1)}%
               </span>
-              <div className="text-[11px] text-[#8B949E] font-mono tabular-nums mt-1">
-                CNN P(H|E0) {(effectiveImageP * 100).toFixed(1)}% (
-                {delta >= 0 ? "+" : ""}
-                {(delta * 100).toFixed(1)}% symptom update)
-              </div>
+              <span className="text-xs font-mono text-[#CBD5E1] tabular-nums">
+                CNN P(H|E0): {(effectiveImageP * 100).toFixed(1)}%{" "}
+                <span
+                  className={
+                    delta > 0.001
+                      ? "text-[#7DD3FC]"
+                      : delta < -0.001
+                      ? "text-[#6EE7B7]"
+                      : "text-[#9FB0C7]"
+                  }
+                >
+                  ({delta >= 0 ? "+" : ""}
+                  {(delta * 100).toFixed(1)}%)
+                </span>
+              </span>
             </div>
+
+            <motion.span
+              key={decisionZone}
+              initial={{ scale: 0.92, opacity: 0.6 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: "spring", stiffness: 360, damping: 24 }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${activeZone.pill}`}
+            >
+              {activeZone.icon}
+              <span>{activeZone.title}</span>
+            </motion.span>
           </div>
 
-          {/* 1D Rounded-Full Decision Bar with Floating Callout Pins Above */}
-          <div className="relative pt-11 pb-1 px-1">
-            {/* Floating Callout: Image Posterior P(H|E0) */}
-            <div
-              className="absolute top-0 -translate-x-1/2 flex flex-col items-center transition-all duration-200 pointer-events-none"
-              style={{ left: `${imagePct}%` }}
+          {/* Animated Decision Track */}
+          <div className="relative pt-7 pb-1">
+            <motion.div
+              animate={{ left: `${postPct}%` }}
+              transition={{ type: "spring", stiffness: 260, damping: 26 }}
+              className="absolute top-0 -translate-x-1/2 pointer-events-none z-10"
             >
-              <div
-                style={{ transform: `translateX(${imageOffsetPx}px)` }}
-                className="text-center leading-tight mb-1 whitespace-nowrap"
-              >
-                <div className="text-[10px] font-medium text-[#8B949E]">
-                  CNN P(H|E0)
-                </div>
-                <div className="text-[10px] font-mono font-semibold text-[#C9D1D9] tabular-nums">
-                  ({(effectiveImageP * 100).toFixed(1)}%)
-                </div>
-              </div>
-              <div className="w-[1px] h-3.5 bg-[#8B949E]/70" />
-            </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#1F2A3B] border border-[#38BDF8]/60 text-[10px] font-mono font-semibold text-[#7DD3FC] whitespace-nowrap tabular-nums">
+                P(H|E) {(effectivePost * 100).toFixed(1)}%
+              </span>
+            </motion.div>
 
-            {/* Floating Callout: Posterior P(H|E0..En) */}
-            <div
-              className="absolute top-0 -translate-x-1/2 flex flex-col items-center transition-all duration-200 pointer-events-none z-10"
-              style={{ left: `${postPct}%` }}
-            >
+            {/* Harmonized Semantic Track */}
+            <div className="relative w-full h-3 rounded-full overflow-hidden flex bg-[#1F2A3B] ring-1 ring-[#3E4F69]">
               <div
-                style={{ transform: `translateX(${postOffsetPx}px)` }}
-                className="text-center leading-tight mb-1 whitespace-nowrap"
-              >
-                <div className="text-[10px] font-medium text-[#38BDF8]">
-                  Posterior
-                </div>
-                <div className="text-[10px] font-mono font-semibold text-[#38BDF8] tabular-nums">
-                  P(H|E) = {(effectivePost * 100).toFixed(1)}%
-                </div>
-              </div>
-              <div className="w-[1.5px] h-3.5 bg-[#38BDF8]" />
-            </div>
-
-            {/* Dynamic Rounded Pill Track */}
-            <div className="relative w-full h-3.5 rounded-full overflow-hidden flex border border-[#1E2736]">
-              <div
-                className="h-full bg-[#10B981]"
+                className="h-full bg-[#34D399]"
                 style={{ width: `${bandLowPct}%` }}
               />
               <div
-                className="h-full bg-[#78350F]"
-                style={{
-                  width: `${bandHighPct - bandLowPct}%`,
-                  backgroundImage:
-                    "repeating-linear-gradient(45deg, #D97706 0px, #D97706 3px, #451A03 3px, #451A03 7px)",
-                }}
+                className="h-full bg-[#FBBF24]"
+                style={{ width: `${bandHighPct - bandLowPct}%` }}
               />
               <div
-                className="h-full bg-[#EF4444]"
+                className="h-full bg-[#FB7185]"
                 style={{ width: `${100 - bandHighPct}%` }}
               />
             </div>
 
-            {/* Threshold Dashed Vertical Line */}
+            {/* Threshold Tick */}
             <div
-              className="absolute top-[38px] h-6 w-[1px] border-l border-dashed border-[#C9D1D9]/80 pointer-events-none"
+              className="absolute top-[25px] h-5 w-[1.5px] bg-[#F1F5F9] pointer-events-none"
               style={{ left: `${thresholdPct}%` }}
             />
 
-            {/* Markers on the Track */}
-            <div
-              className="absolute top-[45px] -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#090D14] border-2 border-[#C9D1D9] transition-all duration-200 pointer-events-none"
-              style={{ left: `${imagePct}%` }}
-            />
-            <div
-              className="absolute top-[44px] -translate-x-1/2 w-4 h-4 rounded-full bg-[#0284C7] border-2 border-[#7DD3FC] transition-all duration-200 pointer-events-none z-10"
-              style={{ left: `${postPct}%` }}
+            {/* CNN P(H|E0) Marker */}
+            <motion.div
+              animate={{ left: `${imagePct}%` }}
+              transition={{ type: "spring", stiffness: 260, damping: 26 }}
+              className="absolute top-[28px] -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#1E2736] border-2 border-[#F1F5F9] pointer-events-none"
             />
 
-            {/* Bottom Zone Legend */}
-            <div className="flex items-center justify-between mt-2.5 text-[10px] font-mono tabular-nums text-[#8B949E]">
-              <span>0%</span>
-              <span className="text-[#3FB950]">
-                Normal (&lt;{bandLowPct.toFixed(1)}%)
+            {/* Live Posterior Marker */}
+            <motion.div
+              animate={{ left: `${postPct}%` }}
+              transition={{ type: "spring", stiffness: 260, damping: 26 }}
+              className="absolute top-[26px] -translate-x-1/2 rounded-full bg-[#38BDF8] border-2 border-[#F1F5F9] shadow-[0_0_12px_rgba(56,189,248,0.85)] pointer-events-none z-10"
+              style={{ width: 18, height: 18 }}
+            />
+
+            <div className="flex items-center justify-between mt-3 text-[11px] font-mono tabular-nums">
+              <span className="text-[#6EE7B7]">
+                Normal &lt;{bandLowPct.toFixed(1)}%
               </span>
-              <span className="text-[#D29922]">
-                Review ({bandLowPct.toFixed(1)}–{bandHighPct.toFixed(1)}%)
+              <span className="text-[#FDE68A]">
+                Review {bandLowPct.toFixed(1)}–{bandHighPct.toFixed(1)}%
               </span>
-              <span className="text-[#F85149]">
-                Pneumonia (&gt;{bandHighPct.toFixed(1)}%)
+              <span className="text-[#FDA4AF]">
+                Pneumonia &gt;{bandHighPct.toFixed(1)}%
               </span>
-              <span>100%</span>
             </div>
 
-            <div className="text-center text-[10px] font-mono text-[#8B949E] mt-1 tabular-nums">
+            <div className="text-center text-[11px] font-mono text-[#9FB0C7] mt-1 tabular-nums">
               {thresholdDesc}
             </div>
           </div>
