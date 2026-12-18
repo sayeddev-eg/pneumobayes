@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertTriangle,
   CheckCircle2,
+  FileSpreadsheet,
   MinusCircle,
   RefreshCw,
   Upload,
@@ -24,6 +26,7 @@ interface BiasLabViewProps {
 
 interface ClinicalScenario {
   id: string;
+  shortTitle: string;
   caseLabel: string;
   complaint: string;
   objectiveFindings: string;
@@ -39,14 +42,14 @@ interface CsvResponseRow {
   estimatePct: number;
 }
 
-// These default human estimates (75%, 68%, 72%) are illustrative presets only,
-// not empirically collected clinician data.
+// Default human estimates (75%, 68%, 72%) are illustrative presets only, not collected data.
 const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   {
     id: "scenario_conservatism",
-    caseLabel: "Case #01 — Borderline Scan + Fever & Productive Cough",
+    shortTitle: "Scenario 1 • Borderline",
+    caseLabel: "Borderline Scan + Fever & Productive Cough",
     complaint: "Acute fever, productive cough, and mild respiratory discomfort for 3 days.",
-    objectiveFindings: "Temp: 38.9°C | SpO2: 95% on room air | Productive sputum",
+    objectiveFindings: "Temp 38.9°C • SpO2 95% • Productive sputum",
     defaultImagePosterior: 0.48,
     preferredSampleIndex: 1,
     presetHumanPct: 75,
@@ -60,9 +63,10 @@ const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   },
   {
     id: "scenario_base_rate",
-    caseLabel: "Case #02 — Low Image Posterior + Isolated Fever",
+    shortTitle: "Scenario 2 • Low Base Rate",
+    caseLabel: "Low Image Posterior + Isolated Fever",
     complaint: "Recent onset of fever and cough with minimal radiographic opacity.",
-    objectiveFindings: "Temp: 38.6°C | SpO2: 97% (Normal) | Clear auscultation",
+    objectiveFindings: "Temp 38.6°C • SpO2 97% • Clear auscultation",
     defaultImagePosterior: 0.12,
     preferredSampleIndex: 0,
     presetHumanPct: 68,
@@ -76,9 +80,10 @@ const CLINICAL_SCENARIOS: ClinicalScenario[] = [
   },
   {
     id: "scenario_hypoxemia",
-    caseLabel: "Case #03 — Ambiguous Scan + Dyspnea & Hypoxemia",
+    shortTitle: "Scenario 3 • Hypoxemia",
+    caseLabel: "Ambiguous Scan + Dyspnea & Hypoxemia",
     complaint: "Progressive shortness of breath and pleuritic chest pain.",
-    objectiveFindings: "Temp: 37.4°C | SpO2: 91% (<94%) | Tachypnea 26/min",
+    objectiveFindings: "Temp 37.4°C • SpO2 91% • Tachypnea 26/min",
     defaultImagePosterior: 0.54,
     preferredSampleIndex: 3,
     presetHumanPct: 72,
@@ -97,13 +102,10 @@ function parseNumericEstimatePct(raw: string): number | null {
   if (!cleaned) return null;
   const num = Number(cleaned);
   if (!Number.isFinite(num) || num < 0) return null;
-  // Treat values in [0, 1] as probabilities unless explicitly suffixed with '%'
   if (!raw.trim().endsWith("%") && num <= 1.0) {
     return Math.max(0, Math.min(100, num * 100));
   }
-  if (num <= 100.0) {
-    return num;
-  }
+  if (num <= 100.0) return num;
   return null;
 }
 
@@ -136,9 +138,7 @@ function parseResponsesCsv(csvText: string): CsvResponseRow[] {
     participantCol !== -1 ||
     firstCols.some((c) => Number.isNaN(Number(c.replace(/%$/, ""))));
 
-  if (estimateCol === -1) {
-    estimateCol = 0;
-  }
+  if (estimateCol === -1) estimateCol = 0;
 
   const startIdx = hasHeader ? 1 : 0;
   const rows: CsvResponseRow[] = [];
@@ -158,7 +158,6 @@ function parseResponsesCsv(csvText: string): CsvResponseRow[] {
       estimatePct: pct,
     });
   }
-
   return rows;
 }
 
@@ -286,7 +285,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
       const parsed = parseResponsesCsv(text);
       if (parsed.length === 0) {
         setCsvError(
-          "No valid numeric estimates found in CSV. Use columns such as estimate or human_probability (0-1 or 0-100)."
+          "No valid numeric estimates found in CSV. Use columns like estimate or human_probability (0-1 or 0-100)."
         );
         return;
       }
@@ -294,9 +293,7 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
       setCsvFilename(file.name);
       setCsvRows(parsed);
     };
-    reader.onerror = () => {
-      setCsvError("Failed to read CSV file.");
-    };
+    reader.onerror = () => setCsvError("Failed to read CSV file.");
     reader.readAsText(file);
   };
 
@@ -308,45 +305,33 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
     runEvaluation(effectiveImageP, activeScenario.presetHumanPct);
   };
 
-  const handleCycleScenario = () => {
-    setScenarioIdx((idx) => (idx + 1) % CLINICAL_SCENARIOS.length);
-  };
-
   const humanPct = humanEstimatePct;
   const bayesPct = evaluation ? evaluation.bayesian_posterior * 100 : 84.6;
-  const deltaPct = evaluation ? evaluation.bias_delta * 100 : humanPct - bayesPct;
 
   const chartData = useMemo(() => {
-    const minX = 0;
-    const maxX = 100;
-    const width = 280;
-    const baseY = 105;
+    const width = 320;
+    const baseY = 108;
     const peakHeight = 76;
-
-    const toX = (pct: number) =>
-      ((Math.max(minX, Math.min(maxX, pct)) - minX) / (maxX - minX)) * width;
+    const toX = (pct: number) => (Math.max(0, Math.min(100, pct)) / 100) * width;
 
     const center = csvStats ? csvStats.mean : humanPct;
     const sigma = csvStats ? Math.max(4, csvStats.sd) : 8.5;
 
     const pts: string[] = [];
-    for (let i = 0; i <= 60; i++) {
-      const pct = minX + ((maxX - minX) * i) / 60;
-      const x = (i / 60) * width;
+    for (let i = 0; i <= 64; i++) {
+      const pct = (100 * i) / 64;
+      const x = (i / 64) * width;
       const g = Math.exp(-0.5 * Math.pow((pct - center) / sigma, 2));
       const y = baseY - g * peakHeight;
       pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
     }
-
     const linePath = `M ${pts.join(" L ")}`;
     const areaPath = `${linePath} L ${width},${baseY} L 0,${baseY} Z`;
 
-    // Empirical histogram bins (10 bins of 10%) when CSV is loaded
     const bins = Array.from({ length: 10 }, () => 0);
     if (csvStats) {
       for (const v of csvStats.vals) {
-        const idx = Math.min(9, Math.max(0, Math.floor(v / 10)));
-        bins[idx] += 1;
+        bins[Math.min(9, Math.max(0, Math.floor(v / 10)))] += 1;
       }
     }
     const maxBin = Math.max(1, ...bins);
@@ -365,30 +350,44 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
   }, [humanPct, bayesPct, csvStats]);
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-56px)] bg-[#070A0F] p-3.5 gap-3 overflow-hidden select-none">
-      {/* Sub-header Bar */}
-      <div className="flex items-center justify-between px-4 py-2 rounded-md bg-[#0E131D] border border-[#1E2736] shrink-0 gap-3 flex-wrap">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <span className="text-[13px] font-bold tracking-wide text-[#F0F6FC]">
-              BAYESIAN BIAS LAB
-            </span>
-            {csvStats ? (
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#0D2818] text-[#3FB950] border border-[#238636]/60">
-                CSV Data Loaded: {csvFilename} (N={csvStats.n})
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#2D210F] text-[#D29922] border border-[#D29922]/50">
-                Illustrative presets, not collected data
-              </span>
-            )}
-          </div>
-          <div className="text-[11px] text-[#8B949E]">
-            Subjective Probability Estimates vs. Normative Posterior Given the Stated Likelihoods
-          </div>
+    <div className="max-w-[1560px] w-full mx-auto px-4 sm:px-6 pb-12 pt-2 space-y-4 select-none">
+      {/* Top Scenario Selector + CSV Controls */}
+      <div className="glass-card rounded-2xl px-5 py-3.5 flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          {CLINICAL_SCENARIOS.map((sc, idx) => {
+            const active = idx === scenarioIdx;
+            return (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => setScenarioIdx(idx)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-all border ${
+                  active
+                    ? "bg-[#38BDF8] text-[#1E2736] border-[#7DD3FC] font-semibold shadow-sm"
+                    : "bg-[#1F2A3B] text-[#CBD5E1] border-[#3E4F69] hover:bg-[#303E54] hover:text-[#F1F5F9]"
+                }`}
+              >
+                {sc.shortTitle}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {csvStats ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono bg-[#173D36] text-[#6EE7B7] border border-[#34D399]/35">
+              <FileSpreadsheet size={13} />
+              <span>
+                {csvFilename} (N={csvStats.n})
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#3D3520] text-[#FDE68A] border border-[#FBBF24]/35">
+              <AlertTriangle size={12} />
+              <span>Illustrative presets, not collected data</span>
+            </span>
+          )}
+
           <input
             ref={csvInputRef}
             type="file"
@@ -397,195 +396,127 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
             className="hidden"
           />
 
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
             onClick={() => csvInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#131B26] hover:bg-[#1A2535] text-[#E6EDF3] border border-[#263244] text-[11px] font-medium transition-colors"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F1F5F9] hover:bg-white text-[#1E2736] text-xs font-semibold transition-colors"
           >
-            <Upload size={12} strokeWidth={1.75} className="text-[#38BDF8]" />
+            <Upload size={13} />
             <span>Load Responses CSV</span>
-          </button>
+          </motion.button>
 
           {csvStats && (
             <button
               type="button"
               onClick={handleClearCsv}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#321418] hover:bg-[#44191F] text-[#F85149] border border-[#F85149]/40 text-[11px] font-medium transition-colors"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#432431] hover:bg-[#552D3D] text-[#FDA4AF] border border-[#FB7185]/40 text-xs font-medium"
             >
-              <X size={12} strokeWidth={1.75} />
-              <span>Clear CSV</span>
+              <X size={12} />
+              <span>Clear</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={handleCycleScenario}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#162238] hover:bg-[#1E2F4D] text-[#F0F6FC] border border-[#2563EB]/80 text-[11px] font-medium transition-colors"
-          >
-            <RefreshCw size={12} strokeWidth={1.75} className="text-[#38BDF8]" />
-            <span>Switch Scenario ({scenarioIdx + 1}/{CLINICAL_SCENARIOS.length})</span>
-          </button>
         </div>
       </div>
 
       {csvError && (
-        <div className="px-3.5 py-1.5 rounded bg-[#321418] border border-[#F85149]/50 text-[11px] font-mono text-[#F85149] flex items-center justify-between shrink-0">
+        <div className="px-4 py-2.5 rounded-xl bg-[#432431] border border-[#FB7185]/45 text-xs font-mono text-[#FDA4AF] flex items-center justify-between">
           <span>{csvError}</span>
           <button type="button" onClick={() => setCsvError(null)}>
-            <X size={13} />
+            <X size={14} />
           </button>
         </div>
       )}
 
-      {/* 3-Column Bias Lab Grid */}
-      <div className="flex-1 grid grid-cols-12 gap-3.5 min-h-0 overflow-hidden">
-        {/* COLUMN 1: Case Study Dossier & Active Symptoms */}
-        <section className="col-span-4 bg-[#0E131D] border border-[#1E2736] rounded-md p-4 flex flex-col justify-between overflow-y-auto">
-          <div>
-            <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC] pb-2.5 mb-3 border-b border-[#1E2736]">
-              CASE STUDY DOSSIER • {labScan?.filename ?? "TEST SCAN"}
-            </div>
-
-            <div className="relative bg-[#000000] border border-[#1E2736] rounded-md h-44 flex items-center justify-center p-2 mb-3 overflow-hidden">
-              {loadingScan ? (
-                <span className="text-[11px] font-mono text-[#8B949E]">
-                  Loading X-Ray...
-                </span>
-              ) : labScan ? (
-                <img
-                  src={labScan.overlay_b64}
-                  alt="Case Radiograph"
-                  className="max-h-full max-w-full object-contain rounded"
-                />
-              ) : null}
-              <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-[#0E1420]/90 border border-[#263244] text-[10px] font-mono text-[#C9D1D9] whitespace-nowrap">
-                Frontal Radiograph • Grad-CAM Activation
-              </span>
-            </div>
-
-            <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3 mb-3 space-y-2 text-[11px]">
-              <div>
-                <div className="font-semibold text-[#F0F6FC]">Scenario:</div>
-                <div className="text-[#38BDF8] text-[10px] font-mono">
+      {/* Spacious 2-Column Bias Lab Layout */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={activeScenario.id}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.22 }}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-5"
+        >
+          {/* LEFT: Case Vignette + Interactive Slider */}
+          <div className="lg:col-span-5 space-y-5">
+            <div className="glass-card rounded-2xl p-5">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="text-sm font-semibold text-[#F1F5F9]">
                   {activeScenario.caseLabel}
-                </div>
+                </h2>
+                <span className="text-xs font-mono text-[#7DD3FC] tabular-nums shrink-0">
+                  P(H|E0) {(effectiveImageP * 100).toFixed(1)}%
+                </span>
               </div>
-              <div>
-                <div className="font-semibold text-[#F0F6FC]">Clinical Presentation:</div>
-                <div className="text-[#8B949E]">{activeScenario.complaint}</div>
-              </div>
-              <div>
-                <div className="font-semibold text-[#F0F6FC]">Objective Findings:</div>
-                <div className="text-[#8B949E] font-mono text-[10px]">
-                  {activeScenario.objectiveFindings}
-                </div>
-              </div>
-              <div>
-                <div className="font-semibold text-[#F0F6FC]">
-                  Image Posterior P(H | E0):
-                </div>
-                <div className="text-[#38BDF8] font-mono font-semibold tabular-nums">
-                  P(H | E0) = {(effectiveImageP * 100).toFixed(1)}% (prior for E1–E5)
-                </div>
-              </div>
-            </div>
-          </div>
 
-          <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3">
-            <div className="text-[12px] font-semibold text-[#F0F6FC] mb-2">
-              Active Symptoms (E1–E5)
-            </div>
-            <div className="space-y-1.5 text-[11px]">
-              {catalog.map((ev) => {
-                const st = activeScenario.evidenceStates[ev.id] ?? "unknown";
-                return (
-                  <div key={ev.id} className="flex items-center gap-2">
-                    {st === "present" ? (
-                      <CheckCircle2
-                        size={13}
-                        strokeWidth={2}
-                        className="text-[#3FB950] shrink-0"
-                      />
-                    ) : st === "absent" ? (
-                      <MinusCircle
-                        size={13}
-                        strokeWidth={2}
-                        className="text-[#38BDF8] shrink-0"
-                      />
-                    ) : (
-                      <span className="w-3.5 text-center text-[#8B949E] font-mono">
-                        —
-                      </span>
-                    )}
-                    <span
-                      className={
-                        st === "unknown"
-                          ? "text-[#8B949E] truncate"
-                          : "text-[#E6EDF3] truncate"
-                      }
-                    >
-                      {ev.label_en} —{" "}
-                      {st === "present" ? (
-                        <span className="font-mono text-[10px] text-[#C9D1D9]">
-                          Present (P(E|H)={ev.p_given_pneumonia.toFixed(2)}, LR=
-                          {ev.present_lr.toFixed(2)})
-                        </span>
-                      ) : st === "absent" ? (
-                        <span className="font-mono text-[10px] text-[#C9D1D9]">
-                          Absent (LR={ev.absent_lr.toFixed(2)})
-                        </span>
-                      ) : (
-                        <span className="text-[#8B949E]">Unreported</span>
-                      )}
-                    </span>
+              <div className="relative rounded-xl bg-[#111722] border border-[#3E4F69]/70 h-52 flex items-center justify-center overflow-hidden mb-4">
+                {loadingScan ? (
+                  <div className="flex items-center gap-2 text-xs font-mono text-[#9FB0C7]">
+                    <RefreshCw size={14} className="animate-spin text-[#38BDF8]" />
+                    <span>Loading scan…</span>
                   </div>
-                );
-              })}
+                ) : labScan ? (
+                  <img
+                    src={labScan.overlay_b64}
+                    alt="Case Radiograph"
+                    className="max-h-full max-w-full object-contain"
+                  />
+                ) : null}
+              </div>
+
+              <p className="text-xs text-[#CBD5E1] leading-relaxed mb-1.5">
+                {activeScenario.complaint}
+              </p>
+              <p className="text-[11px] font-mono text-[#9FB0C7] mb-4">
+                {activeScenario.objectiveFindings}
+              </p>
+
+              <div className="space-y-2 pt-3 border-t border-[#3E4F69]/60">
+                {catalog.map((ev) => {
+                  const st = activeScenario.evidenceStates[ev.id] ?? "unknown";
+                  if (st === "unknown") return null;
+                  return (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between text-xs px-3 py-2 rounded-xl bg-[#1F2A3B] border border-[#3E4F69]/60"
+                    >
+                      <div className="flex items-center gap-2 text-[#F1F5F9]">
+                        {st === "present" ? (
+                          <CheckCircle2 size={14} className="text-[#7DD3FC] shrink-0" />
+                        ) : (
+                          <MinusCircle size={14} className="text-[#6EE7B7] shrink-0" />
+                        )}
+                        <span>{ev.label_en}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#9FB0C7] tabular-nums">
+                        {st === "present"
+                          ? `Present (${ev.present_lr.toFixed(2)}×)`
+                          : `Absent (${ev.absent_lr.toFixed(2)}×)`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </section>
 
-        {/* COLUMN 2: Physician Subjective Estimation Lab */}
-        <section className="col-span-4 bg-[#0E131D] border border-[#1E2736] rounded-md p-4 flex flex-col justify-between overflow-y-auto">
-          <div>
-            <div className="pb-2.5 mb-3 border-b border-[#1E2736]">
-              <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC]">
-                SUBJECTIVE ESTIMATION LAB
+            <div className="glass-card rounded-2xl p-5">
+              <div className="flex items-center justify-between mb-1">
+                <h3 className="text-sm font-semibold text-[#F1F5F9]">
+                  Your Probability Estimate
+                </h3>
+                <span className="font-mono text-xl font-bold text-[#7DD3FC] tabular-nums">
+                  {humanEstimatePct.toFixed(1)}%
+                </span>
               </div>
-              <div className="text-[11px] text-[#8B949E]">
-                Compare a manual or CSV-loaded estimate against the normative posterior given the stated likelihoods
-              </div>
-            </div>
-
-            {!csvStats ? (
-              <div className="mb-3 px-3 py-2 rounded bg-[#2D210F]/60 border border-[#D29922]/50 text-[10px] font-mono text-[#D29922]">
-                Default slider values (75%, 68%, 72%) are illustrative presets, not collected data. Adjust manually or load real responses via CSV.
-              </div>
-            ) : (
-              <div className="mb-3 px-3 py-2 rounded bg-[#0D2818]/60 border border-[#238636]/60 text-[10px] font-mono text-[#3FB950] space-y-0.5 tabular-nums">
-                <div>
-                  Loaded CSV cohort ({csvFilename}): N={csvStats.n} | Mean=
-                  {csvStats.mean.toFixed(1)}% | Median={csvStats.median.toFixed(1)}% | SD=
-                  {csvStats.sd.toFixed(1)}%
-                </div>
-                <div className="text-[#8B949E]">
-                  Slider initialized to empirical CSV mean; adjust below to test individual values.
-                </div>
-              </div>
-            )}
-
-            <p className="text-[12px] text-center font-medium text-[#E6EDF3] px-2 mb-4">
-              Probability estimate for Pneumonia given scan E0 &amp; active symptoms:
-            </p>
-
-            {/* Slider with Floating Tooltip Badge */}
-            <div className="relative pt-8 pb-2 px-2">
-              <div
-                className="absolute top-0 -translate-x-1/2 px-2 py-0.5 rounded bg-[#162238] border border-[#38BDF8]/70 font-mono text-[11px] font-bold text-[#F0F6FC] tabular-nums pointer-events-none"
-                style={{ left: `${humanEstimatePct}%` }}
-              >
-                {humanEstimatePct.toFixed(1)}%
-              </div>
+              <p className="text-xs text-[#9FB0C7] mb-4">
+                {csvStats
+                  ? `Initialized to loaded CSV mean (${csvStats.mean.toFixed(
+                      1
+                    )}%, SD ${csvStats.sd.toFixed(1)}%). Drag to compare.`
+                  : "Default presets (75%, 68%, 72%) are illustrative presets, not collected data."}
+              </p>
 
               <input
                 type="range"
@@ -594,328 +525,252 @@ export const BiasLabView: React.FC<BiasLabViewProps> = ({
                 step={0.5}
                 value={humanEstimatePct}
                 onChange={(e) => setHumanEstimatePct(Number(e.target.value))}
-                className="w-full h-2 bg-[#1E2736] accent-[#38BDF8] rounded-lg cursor-pointer"
+                className="w-full sleek-slider mb-4"
               />
-            </div>
 
-            <div className="text-center mb-3.5">
-              <div className="text-[12px] font-semibold text-[#F0F6FC] tabular-nums">
-                {csvStats ? "Evaluated Estimate" : "Preset / Manual Estimate"}:{" "}
-                {humanEstimatePct.toFixed(1)}%
-              </div>
-              <div className="text-[11px] text-[#8B949E] tabular-nums mt-0.5">
-                Image posterior P(H|E0) = {(effectiveImageP * 100).toFixed(1)}% +
-                active clinical findings.
-              </div>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                disabled={evaluating}
+                onClick={() => runEvaluation(effectiveImageP, humanEstimatePct)}
+                className="w-full py-2.5 rounded-xl bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#1E2736] text-xs font-bold tracking-wide shadow-md shadow-[#38BDF8]/20 disabled:opacity-50 transition-colors"
+              >
+                {evaluating ? "Evaluating…" : "Update Bias Comparison"}
+              </motion.button>
             </div>
-
-            <button
-              type="button"
-              disabled={evaluating}
-              onClick={() => runEvaluation(effectiveImageP, humanEstimatePct)}
-              className="w-full py-2.5 px-4 rounded-md bg-[#162238] hover:bg-[#1E2F4D] border border-[#2563EB] text-[#F0F6FC] font-mono text-[12px] font-semibold tracking-wide transition-colors mb-4"
-            >
-              <div>EVALUATE COGNITIVE BIAS</div>
-              <div className="text-[10px] font-normal text-[#8B949E]">
-                [CLICK TO UPDATE COMPARISON]
-              </div>
-            </button>
           </div>
 
-          {evaluation && (
-            <div className="bg-[#111722] border border-[#263244] rounded-md p-3.5 space-y-3">
-              <div className="grid grid-cols-2 divide-x divide-[#1E2736] text-center pb-3 border-b border-[#1E2736]">
-                <div>
-                  <div className="text-[10px] font-mono text-[#8B949E] uppercase">
-                    {csvStats ? "CSV / HUMAN ESTIMATE:" : "PRESET / HUMAN:"}
+          {/* RIGHT: Comparison Metrics, Empirical/Preset Chart & Assessment */}
+          <div className="lg:col-span-7 space-y-5">
+            {evaluation && (
+              <div className="glass-card rounded-2xl p-5">
+                <div className="grid grid-cols-3 gap-4 pb-4 border-b border-[#3E4F69]/60">
+                  <div className="p-3.5 rounded-xl bg-[#1F2A3B] border border-[#3E4F69]/60">
+                    <div className="text-[11px] font-mono text-[#9FB0C7]">
+                      {csvStats ? "CSV / ESTIMATE" : "PRESET / ESTIMATE"}
+                    </div>
+                    <div className="font-mono text-3xl font-bold text-[#7DD3FC] mt-1 tabular-nums">
+                      {(evaluation.human_probability * 100).toFixed(1)}%
+                    </div>
                   </div>
-                  <div className="font-mono text-2xl font-bold text-[#38BDF8] mt-1 tabular-nums">
-                    {(evaluation.human_probability * 100).toFixed(1)}%
+
+                  <div className="p-3.5 rounded-xl bg-[#1F2A3B] border border-[#3E4F69]/60">
+                    <div className="text-[11px] font-mono text-[#9FB0C7]">
+                      NORMATIVE POSTERIOR
+                    </div>
+                    <div className="font-mono text-3xl font-bold text-[#6EE7B7] mt-1 tabular-nums">
+                      {(evaluation.bayesian_posterior * 100).toFixed(1)}%
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#1F2A3B] border border-[#3E4F69]/60">
+                    <div className="text-[11px] font-mono text-[#9FB0C7]">
+                      BIAS DELTA (Δ)
+                    </div>
+                    <div
+                      className={`font-mono text-3xl font-bold mt-1 tabular-nums ${
+                        evaluation.bias_category === "WELL_CALIBRATED"
+                          ? "text-[#6EE7B7]"
+                          : evaluation.bias_category === "OVERESTIMATION"
+                          ? "text-[#FDA4AF]"
+                          : "text-[#FDE68A]"
+                      }`}
+                    >
+                      {evaluation.bias_delta >= 0 ? "+" : ""}
+                      {(evaluation.bias_delta * 100).toFixed(1)}%
+                    </div>
                   </div>
                 </div>
 
-                <div>
-                  <div className="text-[10px] font-mono text-[#8B949E] uppercase">
-                    NORMATIVE POSTERIOR:
-                  </div>
-                  <div className="font-mono text-2xl font-bold text-[#F0F6FC] mt-1 tabular-nums">
-                    {(evaluation.bayesian_posterior * 100).toFixed(1)}%
-                  </div>
-                </div>
-              </div>
-
-              <div className="text-center pb-2.5 border-b border-[#1E2736]">
-                <div className="text-[10px] font-mono text-[#8B949E] uppercase">
-                  BIAS DELTA (Δ_Bias):
-                </div>
-                <div
-                  className={`font-mono text-2xl font-bold mt-0.5 tabular-nums ${
-                    evaluation.bias_category === "WELL_CALIBRATED"
-                      ? "text-[#3FB950]"
-                      : evaluation.bias_category === "OVERESTIMATION"
-                      ? "text-[#F85149]"
-                      : "text-[#D29922]"
-                  }`}
-                >
-                  {evaluation.bias_delta >= 0 ? "+" : ""}
-                  {(evaluation.bias_delta * 100).toFixed(1)}%
-                </div>
-
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#2D210F] border border-[#D29922]/60 text-[#D29922] text-[10px] font-medium mt-1.5">
-                  <AlertTriangle size={11} strokeWidth={1.75} />
-                  <span>
-                    {evaluation.bias_category === "WELL_CALIBRATED"
-                      ? "Well-Calibrated Judgment"
-                      : evaluation.bias_category === "OVERESTIMATION"
-                      ? "Overestimation / Symptom Salience"
-                      : "Underestimation / Base-Rate Neglect"}
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[10px] font-mono font-semibold uppercase text-[#F85149] mb-0.5">
-                  COGNITIVE ASSESSMENT:
-                </div>
-                <div className="text-[12px] font-semibold text-[#F0F6FC] mb-1">
-                  {evaluation.bias_title}
-                </div>
-                <p className="text-[11px] text-[#8B949E] leading-relaxed">
-                  {evaluation.cognitive_explanation}
-                </p>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* COLUMN 3: Calibration Distribution & Empirical CSV Plot */}
-        <section className="col-span-4 bg-[#0E131D] border border-[#1E2736] rounded-md p-4 flex flex-col justify-between overflow-y-auto">
-          <div>
-            <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[#F0F6FC] pb-2.5 mb-3 border-b border-[#1E2736]">
-              CALIBRATION COMPARISON
-            </div>
-
-            <div className="bg-[#090D14] border border-[#1E2736] rounded-md p-3 mb-3">
-              <svg
-                viewBox="0 0 280 134"
-                className="w-full h-36 overflow-visible"
-                aria-label="Calibration Comparison Graph"
-              >
-                <defs>
-                  <linearGradient id="bellFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.35" />
-                    <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.02" />
-                  </linearGradient>
-                </defs>
-
-                {/* Grid baseline */}
-                <line
-                  x1="0"
-                  y1={chartData.baseY}
-                  x2="280"
-                  y2={chartData.baseY}
-                  stroke="#263244"
-                  strokeWidth="1"
-                />
-
-                {csvStats ? (
-                  <>
-                    {/* Empirical histogram bars from loaded CSV */}
-                    {chartData.bins.map((count, idx) => {
-                      if (count === 0) return null;
-                      const barH = (count / chartData.maxBin) * 70;
-                      const barW = 280 / 10 - 3;
-                      const x = idx * (280 / 10) + 1.5;
-                      return (
-                        <rect
-                          key={idx}
-                          x={x}
-                          y={chartData.baseY - barH}
-                          width={barW}
-                          height={barH}
-                          fill="#38BDF8"
-                          fillOpacity="0.45"
-                          stroke="#38BDF8"
-                          strokeWidth="0.75"
-                          rx="1"
-                        />
-                      );
-                    })}
-                    {/* Individual response ticks */}
-                    {csvStats.vals.map((v, idx) => (
-                      <circle
-                        key={idx}
-                        cx={chartData.toX(v)}
-                        cy={chartData.baseY - 2}
-                        r="2"
-                        fill="#7DD3FC"
-                      />
-                    ))}
-                  </>
-                ) : (
-                  <>
-                    {/* Illustrative preset reference curve (not collected data) */}
-                    <path d={chartData.areaPath} fill="url(#bellFill)" />
-                    <path
-                      d={chartData.linePath}
-                      fill="none"
-                      stroke="#38BDF8"
-                      strokeWidth="1.75"
-                      strokeDasharray="4,3"
+                {/* Animated Dual-Point Discrepancy Bar */}
+                <div className="pt-6 pb-2">
+                  <div className="relative h-3 rounded-full bg-[#1F2A3B] ring-1 ring-[#3E4F69]">
+                    <motion.div
+                      animate={{
+                        left: `${Math.min(humanPct, bayesPct)}%`,
+                        width: `${Math.abs(bayesPct - humanPct)}%`,
+                      }}
+                      transition={{ type: "spring", stiffness: 260, damping: 26 }}
+                      className="absolute top-0 bottom-0 rounded-full bg-[#38BDF8]/40"
                     />
-                  </>
-                )}
+                    <motion.div
+                      animate={{ left: `${humanPct}%` }}
+                      transition={{ type: "spring", stiffness: 260, damping: 26 }}
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-[#38BDF8] border-2 border-[#F1F5F9]"
+                    />
+                    <motion.div
+                      animate={{ left: `${bayesPct}%` }}
+                      transition={{ type: "spring", stiffness: 260, damping: 26 }}
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-[#34D399] border-2 border-[#F1F5F9]"
+                    />
+                  </div>
+                  <div className="flex justify-between text-[11px] font-mono text-[#CBD5E1] mt-2">
+                    <span>0%</span>
+                    <span>Combined LR (Λ): {jointLr.toFixed(2)}×</span>
+                    <span>100%</span>
+                  </div>
+                </div>
+              </div>
+            )}
 
-                {/* Human / CSV mean dashed vertical line */}
-                <line
-                  x1={chartData.humanX}
-                  y1="14"
-                  x2={chartData.humanX}
-                  y2={chartData.baseY}
-                  stroke="#8B949E"
-                  strokeWidth="1.2"
-                  strokeDasharray="3,3"
-                />
-                <text
-                  x={Math.max(55, Math.min(225, chartData.humanX - 5))}
-                  y="11"
-                  textAnchor="end"
-                  fill="#38BDF8"
-                  fontSize="8.5"
-                  fontFamily="Inter"
-                >
+            {/* Calibration Graph Card */}
+            <div className="glass-card rounded-2xl p-5">
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+                <h3 className="text-sm font-semibold text-[#F1F5F9]">
                   {csvStats
-                    ? `CSV Mean (${csvStats.mean.toFixed(1)}%)`
-                    : `Preset (${humanPct.toFixed(0)}%)`}
-                </text>
+                    ? `Empirical CSV Distribution (N = ${csvStats.n})`
+                    : "Preset vs. Normative Posterior"}
+                </h3>
+                <span className="text-[11px] font-mono text-[#9FB0C7]">
+                  {csvStats
+                    ? `Median ${csvStats.median.toFixed(1)}% • SD ${csvStats.sd.toFixed(1)}%`
+                    : "Illustrative preset curve (not collected data)"}
+                </span>
+              </div>
 
-                {/* Normative Posterior solid green vertical line */}
-                <line
-                  x1={chartData.bayesX}
-                  y1="14"
-                  x2={chartData.bayesX}
-                  y2={chartData.baseY}
-                  stroke="#3FB950"
-                  strokeWidth="1.75"
-                />
-                <text
-                  x={Math.min(276, Math.max(55, chartData.bayesX + 4))}
-                  y="21"
-                  textAnchor={chartData.bayesX > 180 ? "end" : "start"}
-                  fill="#3FB950"
-                  fontSize="8.5"
-                  fontFamily="Inter"
+              <div className="rounded-xl bg-[#1F2A3B] border border-[#3E4F69]/70 p-4">
+                <svg
+                  viewBox="0 0 320 132"
+                  className="w-full h-40 overflow-visible"
+                  aria-label="Calibration Distribution"
                 >
-                  Normative: {bayesPct.toFixed(1)}%
-                </text>
+                  <defs>
+                    <linearGradient id="studioBell" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.34" />
+                      <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.03" />
+                    </linearGradient>
+                  </defs>
 
-                {/* X-axis ticks */}
-                {[0, 20, 40, 60, 80, 100].map((tick) => {
-                  const tx = (tick / 100) * 280;
-                  return (
+                  <line
+                    x1="0"
+                    y1={chartData.baseY}
+                    x2="320"
+                    y2={chartData.baseY}
+                    stroke="#3E4F69"
+                    strokeWidth="1.2"
+                  />
+
+                  {csvStats ? (
+                    <>
+                      {chartData.bins.map((count, idx) => {
+                        if (count === 0) return null;
+                        const barH = (count / chartData.maxBin) * 72;
+                        const barW = 320 / 10 - 4;
+                        const x = idx * (320 / 10) + 2;
+                        return (
+                          <rect
+                            key={idx}
+                            x={x}
+                            y={chartData.baseY - barH}
+                            width={barW}
+                            height={barH}
+                            fill="#38BDF8"
+                            fillOpacity="0.45"
+                            stroke="#7DD3FC"
+                            strokeWidth="0.9"
+                            rx="3"
+                          />
+                        );
+                      })}
+                      {csvStats.vals.map((v, idx) => (
+                        <circle
+                          key={idx}
+                          cx={chartData.toX(v)}
+                          cy={chartData.baseY - 3}
+                          r="2.4"
+                          fill="#F1F5F9"
+                        />
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <path d={chartData.areaPath} fill="url(#studioBell)" />
+                      <path
+                        d={chartData.linePath}
+                        fill="none"
+                        stroke="#7DD3FC"
+                        strokeWidth="1.75"
+                        strokeDasharray="4,3"
+                      />
+                    </>
+                  )}
+
+                  <line
+                    x1={chartData.humanX}
+                    y1="14"
+                    x2={chartData.humanX}
+                    y2={chartData.baseY}
+                    stroke="#7DD3FC"
+                    strokeWidth="1.4"
+                    strokeDasharray="3,3"
+                  />
+                  <text
+                    x={Math.max(60, Math.min(260, chartData.humanX - 6))}
+                    y="12"
+                    textAnchor="end"
+                    fill="#7DD3FC"
+                    fontSize="9"
+                    fontFamily="Inter"
+                  >
+                    {csvStats
+                      ? `CSV Mean ${csvStats.mean.toFixed(1)}%`
+                      : `Preset ${humanPct.toFixed(0)}%`}
+                  </text>
+
+                  <line
+                    x1={chartData.bayesX}
+                    y1="14"
+                    x2={chartData.bayesX}
+                    y2={chartData.baseY}
+                    stroke="#34D399"
+                    strokeWidth="2"
+                  />
+                  <text
+                    x={Math.min(314, Math.max(65, chartData.bayesX + 5))}
+                    y="23"
+                    textAnchor={chartData.bayesX > 220 ? "end" : "start"}
+                    fill="#6EE7B7"
+                    fontSize="9"
+                    fontFamily="Inter"
+                  >
+                    Normative {bayesPct.toFixed(1)}%
+                  </text>
+
+                  {[0, 20, 40, 60, 80, 100].map((tick) => (
                     <text
                       key={tick}
-                      x={tx}
-                      y="118"
+                      x={(tick / 100) * 320}
+                      y="122"
                       textAnchor="middle"
-                      fill="#8B949E"
-                      fontSize="8"
+                      fill="#9FB0C7"
+                      fontSize="8.5"
                       fontFamily="JetBrains Mono"
                     >
                       {tick}%
                     </text>
-                  );
-                })}
-                <text
-                  x="140"
-                  y="131"
-                  textAnchor="middle"
-                  fill="#8B949E"
-                  fontSize="8"
-                  fontFamily="Inter"
-                >
-                  {csvStats
-                    ? `Empirical CSV Distribution (N=${csvStats.n})`
-                    : "Illustrative preset curve (not collected data)"}
-                </text>
-              </svg>
+                  ))}
+                </svg>
+              </div>
             </div>
 
-            {/* Formula & Independence Caveat Box */}
-            <div className="bg-[#111722] border border-[#1E2736] rounded-md p-3 mb-3">
-              <div className="text-[12px] font-semibold text-[#F0F6FC] mb-1">
-                Sequential Updating Rule &amp; CSV Format
+            {evaluation && (
+              <div className="glass-card rounded-2xl p-5 space-y-2">
+                <div className="text-sm font-semibold text-[#F1F5F9]">
+                  {evaluation.bias_title}
+                </div>
+                <p className="text-xs text-[#CBD5E1] leading-relaxed">
+                  {evaluation.cognitive_explanation}
+                </p>
+                <p className="text-[11px] font-mono text-[#9FB0C7] pt-2 border-t border-[#3E4F69]/60">
+                  CSV format: <code>estimate</code> (or <code>human_probability</code>),
+                  optional <code>scenario_id</code>, <code>participant_id</code>.
+                </p>
               </div>
-              <p className="text-[11px] text-[#8B949E] leading-relaxed mb-2">
-                Updates start from image posterior P(H|E0) and multiply conditional
-                likelihood ratios sequentially, assuming conditional independence
-                (correlated symptoms can overstate confidence):
-              </p>
-              <div className="bg-[#090D14] border border-[#1E2736] rounded px-3 py-2 font-mono text-[10.5px] text-center text-[#E6EDF3] mb-2">
-                P(H|E0..En) = [ P · LR ] / [ P · LR + (1 − P) ]
-              </div>
-              <div className="text-[11px] font-mono text-[#C9D1D9] tabular-nums mb-1.5">
-                Combined Likelihood Ratio (Λ):{" "}
-                <strong className="text-[#38BDF8]">{jointLr.toFixed(2)}</strong>
-              </div>
-              <div className="text-[10px] font-mono text-[#8B949E]">
-                CSV columns: <code>estimate</code> (or <code>human_probability</code>),
-                optional <code>scenario_id</code>, <code>participant_id</code>
-              </div>
-            </div>
+            )}
           </div>
-
-          {/* Interactive Dual-Point Calibration Gauge */}
-          <div>
-            <div className="text-[12px] font-semibold text-[#F0F6FC] mb-2">
-              Estimate vs. Normative Posterior Gauge
-            </div>
-
-            <div className="bg-[#090D14] border border-[#1E2736] rounded-md p-3">
-              <div className="relative pt-5 pb-7">
-                <div className="w-full h-2.5 rounded-full bg-[#162238] border border-[#263244] relative">
-                  <div
-                    className="absolute top-0 bottom-0 bg-[#38BDF8]/40 rounded-full"
-                    style={{
-                      left: `${Math.min(humanPct, bayesPct)}%`,
-                      width: `${Math.abs(bayesPct - humanPct)}%`,
-                    }}
-                  />
-                </div>
-
-                <div
-                  className="absolute top-[17px] -translate-x-1/2 flex flex-col items-center"
-                  style={{ left: `${humanPct}%` }}
-                >
-                  <span className="absolute -top-5 text-[9px] font-mono text-[#38BDF8] whitespace-nowrap tabular-nums">
-                    {csvStats ? "CSV/Est" : "Preset"} ({humanPct.toFixed(0)}%)
-                  </span>
-                  <div className="w-3.5 h-3.5 rounded-full bg-[#2563EB] border-2 border-[#F0F6FC]" />
-                </div>
-
-                <div
-                  className="absolute top-[17px] -translate-x-1/2 flex flex-col items-center"
-                  style={{ left: `${bayesPct}%` }}
-                >
-                  <span className="absolute -top-5 text-[9px] font-mono text-[#3FB950] whitespace-nowrap tabular-nums">
-                    Normative ({bayesPct.toFixed(1)}%)
-                  </span>
-                  <div className="w-3.5 h-3.5 rounded-full bg-[#10B981] border-2 border-[#F0F6FC]" />
-                </div>
-
-                <div className="flex justify-between items-center text-[10px] font-mono text-[#8B949E] mt-2">
-                  <span>0%</span>
-                  <span className="text-[#F0F6FC] font-semibold tabular-nums">
-                    {deltaPct >= 0 ? "+" : ""}
-                    {deltaPct.toFixed(1)}% Discrepancy Margin
-                  </span>
-                  <span>100%</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 };
