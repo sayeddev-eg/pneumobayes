@@ -1,28 +1,20 @@
 import React, { useRef } from "react";
+import { motion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
-  FolderOpen,
-  Scale,
+  FlaskConical,
+  Sparkles,
   Upload,
 } from "lucide-react";
-import type {
-  DecisionZone,
-  HealthResponse,
-  SampleScanItem,
-  WorkspaceTab,
-} from "../../types/diagnosis";
+import type { HealthResponse, WorkspaceTab } from "../../types/diagnosis";
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
   health: HealthResponse | null;
-  samples: SampleScanItem[];
-  selectedSampleId: string;
-  onSelectSample: (sampleId: string) => void;
   onUploadFile: (file: File) => void;
   isLoading: boolean;
-  currentDecisionZone?: DecisionZone | null;
 }
 
 const DEFAULT_DISCLAIMER = "Research prototype. Not for clinical use.";
@@ -31,12 +23,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onTabChange,
   health,
-  samples,
-  selectedSampleId,
-  onSelectSample,
   onUploadFile,
   isLoading,
-  currentDecisionZone,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -50,123 +38,93 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const disclaimerText = health?.disclaimer ?? DEFAULT_DISCLAIMER;
 
+  const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
+    {
+      id: "workspace",
+      label: "Diagnosis Studio",
+      icon: <Sparkles size={14} strokeWidth={2} />,
+    },
+    {
+      id: "bias_lab",
+      label: "Bias Lab",
+      icon: <FlaskConical size={14} strokeWidth={2} />,
+    },
+  ];
+
   return (
-    <header className="w-full bg-[#0B0F17] border-b border-[#1E2736] select-none shrink-0">
-      <div className="h-14 px-5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-4 min-w-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-[#131C2E] border border-[#2563EB]/40 flex items-center justify-center shrink-0">
-              <Activity size={17} strokeWidth={2} className="text-[#38BDF8]" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[15px] font-bold tracking-wide text-[#F0F6FC]">
-                  PNEUMOBAYES
-                </span>
-                {health ? (
-                  health.is_trained_weights ? (
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#0D2818] text-[#3FB950] border border-[#238636]/60 tabular-nums">
-                      {health.model_name} • P(H|E0) Calibrated (T=
-                      {health.temperature.toFixed(2)})
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#321418] text-[#F85149] border border-[#F85149]/50">
-                      <AlertTriangle size={11} strokeWidth={1.5} />
-                      <span>{health.model_name} • Weights Missing (503)</span>
-                    </span>
-                  )
-                ) : null}
-              </div>
-              <div className="text-[11px] font-mono text-[#D29922] font-medium">
-                {disclaimerText}
-              </div>
-            </div>
+    <header className="sticky top-0 z-30 w-full px-4 sm:px-6 pt-3 pb-2 shrink-0 select-none">
+      <div className="max-w-[1560px] mx-auto glass-card rounded-2xl px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+        {/* Brand + Visible AAA Disclaimer */}
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="relative w-9 h-9 rounded-xl bg-[#1F2A3B] border border-[#38BDF8]/40 flex items-center justify-center shrink-0">
+            <Activity size={18} strokeWidth={2.2} className="text-[#38BDF8]" />
+            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#34D399] ring-2 ring-[#263245]" />
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="text-[15px] font-semibold tracking-tight text-[#F1F5F9]">
+              PneumoBayes
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#3D3520] text-[#FDE68A] border border-[#FBBF24]/35">
+              {disclaimerText}
+            </span>
           </div>
         </div>
 
-        <nav className="flex items-center gap-1 bg-[#070A0F] p-1 rounded-md border border-[#1E2736] shrink-0">
-          <button
-            type="button"
-            onClick={() => onTabChange("workspace")}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded text-[12px] font-medium transition-all ${
-              activeTab === "workspace"
-                ? "bg-[#162238] text-[#F0F6FC] border border-[#2563EB]/70"
-                : "text-[#8B949E] hover:text-[#F0F6FC] border border-transparent"
-            }`}
-          >
-            <Activity size={14} strokeWidth={1.75} className="text-[#38BDF8]" />
-            <span>Diagnostic Workspace</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTabChange("bias_lab")}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded text-[12px] font-medium transition-all ${
-              activeTab === "bias_lab"
-                ? "bg-[#162238] text-[#F0F6FC] border border-[#2563EB]/70"
-                : "text-[#8B949E] hover:text-[#F0F6FC] border border-transparent"
-            }`}
-          >
-            <Scale size={14} strokeWidth={1.75} className="text-[#38BDF8]" />
-            <span>Bayesian Bias Lab</span>
-          </button>
+        {/* Animated Sliding Tab Pill */}
+        <nav className="relative flex items-center gap-1 p-1 rounded-full bg-[#1F2A3B] border border-[#3E4F69]">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onTabChange(tab.id)}
+                className={`relative z-10 flex items-center gap-2 px-4 py-1.5 rounded-full text-[13px] font-medium transition-colors ${
+                  isActive
+                    ? "text-[#1E2736] font-semibold"
+                    : "text-[#CBD5E1] hover:text-[#F1F5F9]"
+                }`}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="activeTabPill"
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-full bg-[#38BDF8] shadow-md shadow-[#38BDF8]/25 -z-10"
+                  />
+                )}
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
-          {currentDecisionZone && (
+        {/* Model Status Pill + Upload Button */}
+        <div className="flex items-center gap-2.5">
+          {health && (
             <div
-              className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono font-semibold border ${
-                currentDecisionZone === "PNEUMONIA"
-                  ? "bg-[#321418] text-[#F85149] border-[#F85149]/50"
-                  : currentDecisionZone === "UNCERTAIN"
-                  ? "bg-[#2D210F] text-[#D29922] border-[#D29922]/50"
-                  : "bg-[#0D2818] text-[#3FB950] border-[#238636]/60"
+              className={`hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-mono border tabular-nums ${
+                health.is_trained_weights
+                  ? "bg-[#173D36] text-[#6EE7B7] border-[#34D399]/35"
+                  : "bg-[#432431] text-[#FDA4AF] border-[#FB7185]/45"
               }`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-current" />
-              <span>
-                {currentDecisionZone === "PNEUMONIA"
-                  ? "PNEUMONIA DETECTED"
-                  : currentDecisionZone === "UNCERTAIN"
-                  ? "UNCERTAIN • REVIEW REQUIRED"
-                  : "NORMAL SCAN"}
-              </span>
+              {health.is_trained_weights ? (
+                <>
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#34D399]" />
+                  <span>
+                    {health.model_name} • T={health.temperature.toFixed(2)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle size={12} />
+                  <span>Weights Missing (503)</span>
+                </>
+              )}
             </div>
           )}
-
-          <div className="relative flex items-center">
-            <FolderOpen
-              size={13}
-              strokeWidth={1.5}
-              className="text-[#8B949E] absolute left-2.5 pointer-events-none"
-            />
-            <select
-              aria-label="Select reference case"
-              value={selectedSampleId}
-              disabled={isLoading || samples.length === 0}
-              onChange={(e) => {
-                if (e.target.value) {
-                  onSelectSample(e.target.value);
-                }
-              }}
-              className="bg-[#131B26] text-[#E6EDF3] border border-[#263244] hover:border-[#38BDF8]/60 rounded pl-8 pr-6 py-1.5 text-[12px] font-medium focus:outline-none focus:border-[#2563EB] disabled:opacity-50 cursor-pointer"
-            >
-              <option value="">
-                {samples.length > 0 ? "Switch Case..." : "No Cases"}
-              </option>
-              {samples.map((s) => {
-                const pE0 = s.p_h_given_e0 ?? s.calibrated_prior;
-                return (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                    {typeof pE0 === "number"
-                      ? ` (P(H|E0) ${(pE0 * 100).toFixed(0)}%)`
-                      : ""}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
 
           <input
             ref={fileInputRef}
@@ -176,15 +134,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="hidden"
           />
 
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.97 }}
             disabled={isLoading}
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#162238] hover:bg-[#1E2F4D] text-[#F0F6FC] text-[12px] font-medium border border-[#2563EB]/80 disabled:opacity-50 transition-colors"
+            className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#F1F5F9] hover:bg-white text-[#1E2736] text-[12.5px] font-semibold shadow-sm disabled:opacity-50 transition-colors"
           >
-            <Upload size={13} strokeWidth={1.75} className="text-[#38BDF8]" />
-            <span>Upload Scan</span>
-          </button>
+            <Upload size={14} strokeWidth={2.2} />
+            <span>Upload X-Ray</span>
+          </motion.button>
         </div>
       </div>
     </header>
